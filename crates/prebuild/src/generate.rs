@@ -4,12 +4,19 @@ use glam::IVec3;
 use noise::{Fbm, NoiseFn, Perlin};
 use planet::{CHUNK, Cell, ChunkData, ChunkKey, Material, PlanetConfig};
 
-/// Surface noise is sampled at `block position * SURFACE_SCALE`.
-const SURFACE_SCALE: f64 = 1.0 / 96.0;
+/// Noise wavelength as a fraction of the planet size (96 blocks at size 512).
+const SURFACE_FEATURE_FRACTION: f64 = 0.1875;
+
+/// Surface noise is sampled at `block position * surface_scale(size)`, so
+/// continents keep the same shape relative to the planet at every size.
+fn surface_scale(size: u32) -> f64 {
+    1.0 / (f64::from(size) * SURFACE_FEATURE_FRACTION)
+}
 
 pub struct Generator {
     cfg: PlanetConfig,
     surface: Fbm<Perlin>,
+    scale: f64,
 }
 
 /// The `noise` crate takes `u32` seeds: fold the high half into the low half (XOR).
@@ -22,6 +29,7 @@ impl Generator {
         Self {
             cfg,
             surface: Fbm::<Perlin>::new(fold_seed(seed)),
+            scale: surface_scale(cfg.size),
         }
     }
 
@@ -38,7 +46,7 @@ impl Generator {
         if p.min_element() != 0 && p.max_element() != s - 1 {
             return Material::Stone;
         }
-        let q = p.as_dvec3() * SURFACE_SCALE;
+        let q = p.as_dvec3() * self.scale;
         if self.surface.get([q.x, q.y, q.z]) < 0.0 {
             Material::Water
         } else {
@@ -128,6 +136,21 @@ mod tests {
         assert_eq!(a, gen_size(64, 7).chunk(key));
         let differs = (0..4u64).any(|d| gen_size(64, 8 + d).chunk(key) != a);
         assert!(differs);
+    }
+
+    #[test]
+    fn continents_scale_with_size() {
+        // On the y = 0 face the noise input is (x, 0, z) * scale, so with a
+        // size-relative scale block (8x, 0, 8z) at 1024 samples the same point
+        // as block (x, 0, z) at 128: the map is the same, only finer.
+        let (small, big) = (gen_size(128, 1), gen_size(1024, 1));
+        for z in 0..128 {
+            for x in 0..128 {
+                let p = IVec3::new(x, 0, z);
+                assert_eq!(small.block_at(p), big.block_at(p * IVec3::new(8, 1, 8)), "{p}");
+            }
+        }
+        assert_eq!(surface_scale(512), 1.0 / 96.0);
     }
 
     #[test]

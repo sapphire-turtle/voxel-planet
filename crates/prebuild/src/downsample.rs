@@ -2,8 +2,9 @@
 
 use planet::{Cell, ChunkData, ChunkKey, Material, PlanetConfig};
 
-/// Combines one parent cell from its 2x2x2 child cells.
-fn combine(children: &[Cell; 8]) -> Cell {
+/// Combines one parent cell from its 2x2x2 child cells. `level` and `g` are the
+/// parent cell's level and global cell coordinates.
+fn combine(children: &[Cell; 8], level: u8, g: [u32; 3]) -> Cell {
     let solid: Vec<Cell> = children.iter().copied().filter(|c| c.material().is_solid()).collect();
     if solid.len() * 2 < children.len() {
         return Cell::new(Material::Air, false);
@@ -15,16 +16,30 @@ fn combine(children: &[Cell; 8]) -> Cell {
     for c in voters {
         counts[c.material() as usize] += 1;
     }
-    // Strictly-greater scan in id order: a tie goes to the lowest material id.
-    let mut best = Material::Stone;
-    let mut best_n = 0;
-    for m in [Material::Stone, Material::Grass, Material::Water] {
-        if counts[m as usize] > best_n {
-            best = m;
-            best_n = counts[m as usize];
-        }
-    }
+    let best_n = counts.iter().copied().max().unwrap_or(0);
+    let tied: Vec<Material> = [Material::Stone, Material::Grass, Material::Water]
+        .into_iter()
+        .filter(|&m| counts[m as usize] == best_n)
+        .collect();
+    // A tie is broken by a hash of the parent cell's position, not by id order:
+    // a fixed preference compounds level over level and erases the loser
+    // (e.g. sea) from the coarse levels. The hash keeps the result deterministic.
+    let best = tied[(cell_hash(level, g) % tied.len() as u64) as usize];
     Cell::new(best, exposed_any)
+}
+
+/// Deterministic, well-mixed hash of a cell position (splitmix64 finaliser).
+fn cell_hash(level: u8, g: [u32; 3]) -> u64 {
+    let mut h = u64::from(level);
+    for v in g {
+        h = (h ^ u64::from(v)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 32;
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^ (h >> 31)
 }
 
 /// Index of `key` in `fetched`, calling `children` once per distinct chunk.
@@ -79,7 +94,8 @@ pub fn downsample(
         }
     }
     if let (true, Some(c)) = (all_same, shared) {
-        return ChunkData::Uniform(combine(&[c; 8]));
+        // Eight identical children cannot tie, so the coordinates are irrelevant.
+        return ChunkData::Uniform(combine(&[c; 8], parent.level, [0; 3]));
     }
 
     let mut cells = Vec::with_capacity((pn * pn * pn) as usize);
@@ -95,7 +111,7 @@ pub fn downsample(
                     let idx = fetch(&mut fetched, children, key);
                     *kid = fetched[idx].1.get(cn, c[0] % cn, c[1] % cn, c[2] % cn);
                 }
-                cells.push(combine(&kids));
+                cells.push(combine(&kids, parent.level, g));
             }
         }
     }
@@ -146,11 +162,33 @@ mod tests {
     }
 
     #[test]
-    fn material_tie_lowest_id() {
+    fn material_tie_is_deterministic() {
         let g = c(Material::Grass, true);
         let w = c(Material::Water, true);
         let s = c(Material::Stone, false);
-        assert_eq!(one([g, w, s, s, s, s, s, s]), g);
+        let kids = [g, w, s, s, s, s, s, s];
+        let first = one(kids);
+        assert!(first == g || first == w, "{first:?}");
+        assert_eq!(one(kids), first);
+        assert_eq!(combine(&kids, 3, [5, 6, 7]), combine(&kids, 3, [5, 6, 7]));
+    }
+
+    #[test]
+    fn material_ties_are_unbiased() {
+        let g = c(Material::Grass, true);
+        let w = c(Material::Water, true);
+        let kids = [g, g, w, w, AIR, AIR, AIR, AIR];
+        let (mut grass, mut total) = (0u32, 0u32);
+        for level in 1..4u8 {
+            for z in 0..16 {
+                for x in 0..64 {
+                    total += 1;
+                    grass += (combine(&kids, level, [x, 31, z]) == g) as u32;
+                }
+            }
+        }
+        let share = grass as f64 / total as f64;
+        assert!((0.4..=0.6).contains(&share), "grass share {share}");
     }
 
     #[test]
