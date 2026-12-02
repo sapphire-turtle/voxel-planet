@@ -1,5 +1,6 @@
 //! Voxel planet client.
 mod assets;
+mod debug;
 mod origin;
 mod player;
 mod selection;
@@ -33,6 +34,7 @@ fn main() {
     app.insert_resource(PlanetSelection::from_env())
         .add_plugins((
             assets::PlanetAssetsPlugin,
+            debug::DebugPlugin,
             player::PlayerPlugin,
             streaming::StreamingPlugin,
         ))

@@ -197,7 +197,7 @@ fn air_steer(tangent: DVec3, wish: DVec3, h: f64) -> DVec3 {
 }
 
 /// Height above the plane of the current face.
-fn altitude(s: &PlayerState, cfg: &PlanetConfig) -> f64 {
+pub fn altitude(s: &PlayerState, cfg: &PlanetConfig) -> f64 {
     (s.pos - cfg.centre()).dot(s.face.normal()) - cfg.size as f64 / 2.0
 }
 

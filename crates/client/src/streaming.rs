@@ -72,9 +72,10 @@ pub struct PlanetManifest {
     pub index: Option<HashMap<RegionKey, RegionEntry>>,
 }
 
-/// Shared vertex-coloured material for all chunks.
+/// One vertex-coloured material per LOD level (indexed by level), so the
+/// debug overlay can tint each level separately.
 #[derive(Resource)]
-pub struct ChunkMaterial(pub Handle<StandardMaterial>);
+pub struct LevelMaterials(pub Vec<Handle<StandardMaterial>>);
 
 pub struct StreamingPlugin;
 
@@ -109,11 +110,17 @@ fn setup_streaming(
         handle: server.load(path),
         index: None,
     });
-    commands.insert_resource(ChunkMaterial(materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 1.0,
-        ..default()
-    })));
+    commands.insert_resource(LevelMaterials(
+        (0..selection.cfg.levels())
+            .map(|_| {
+                materials.add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    perceptual_roughness: 1.0,
+                    ..default()
+                })
+            })
+            .collect(),
+    ));
 }
 
 /// Builds the region index once the manifest is loaded, checking it matches the selection.
@@ -339,7 +346,7 @@ pub fn mesh_ready_chunks(
     selection: Res<PlanetSelection>,
     regions: Res<Assets<RegionAsset>>,
     server: Res<AssetServer>,
-    material: Res<ChunkMaterial>,
+    materials: Res<LevelMaterials>,
     origin: Res<FloatingOrigin>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -382,7 +389,7 @@ pub fn mesh_ready_chunks(
         if !mesh.indices.is_empty() {
             entity.insert((
                 Mesh3d(meshes.add(chunk_mesh(mesh))),
-                MeshMaterial3d(material.0.clone()),
+                MeshMaterial3d(materials.0[usize::from(key.level)].clone()),
             ));
         }
         slot.state = ChunkState::Ready(entity.id());
