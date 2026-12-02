@@ -16,6 +16,9 @@ pub const FLY_SPEED_ALTITUDE: f64 = 32.0;
 pub const HALF_EXTENT: f64 = 0.4;
 /// No single collision move is longer than this, so nothing tunnels.
 pub const MAX_SUBSTEP_MOVE: f64 = 0.25;
+/// Air steering: how fast `wish` can raise the speed along itself toward
+/// `WALK_SPEED` while airborne, blocks/s².
+pub const AIR_ACCEL: f64 = 25.0;
 /// Max distance from the planet centre, in planet sizes.
 pub const MAX_DISTANCE_SIZES: f64 = 3.0;
 
@@ -64,6 +67,15 @@ pub struct MoveInput {
     pub descend: bool,
 }
 
+/// Turns flight on or off. A toggle zeroes `vel`, so flight starts in a
+/// hover and a fall starts from rest instead of at fly speed.
+pub fn set_flying(s: &mut PlayerState, on: bool) {
+    if s.flying != on {
+        s.flying = on;
+        s.vel = DVec3::ZERO;
+    }
+}
+
 /// Flying speed at `altitude` blocks above the current face plane.
 pub fn fly_speed(altitude: f64) -> f64 {
     FLY_SPEED * (altitude / FLY_SPEED_ALTITUDE).max(1.0)
@@ -83,13 +95,16 @@ pub fn fly_speed(altitude: f64) -> f64 {
 /// made airborne crossings flip faces every frame.
 ///
 /// On a face change, `wish` rotates with the frame (shortest arc). So does
-/// `vel` while on the ground, so walking over an edge carries on down the
-/// new face. In the air `vel` is left alone, since gravity is continuous.
+/// `vel` if the player was on the ground at the start of that substep, so
+/// walking over an edge rolls on down the new face without a hop. In the
+/// air `vel` is left alone, since gravity is continuous.
 ///
-/// Walking: on the ground, or with input, the tangent velocity is
-/// `wish × WALK_SPEED`. In the air with no input, the tangent velocity
-/// (including what gravity built up) is kept. Gravity then adds `g·h` to
-/// the whole velocity.
+/// Walking: on the ground the tangent velocity is `wish × WALK_SPEED`
+/// (a jump sets the normal speed to `JUMP_SPEED`). In the air the tangent
+/// momentum, including what gravity built up, is kept; `wish` only steers it
+/// (see [`AIR_ACCEL`]). Gravity then adds `GRAVITY·h` along [`gravity_dir`].
+/// Flying sets the whole velocity from `wish`, `ascend` and `descend` at
+/// [`fly_speed`], with no gravity.
 ///
 /// Returns the rotation applied to the frame during this call: the product
 /// of the shortest-arc rotations of every face change, in order, or identity
@@ -110,7 +125,8 @@ pub fn step(
         return applied;
     }
     let mut input = *input;
-    update_face(s, &mut input.wish, &mut applied, cfg);
+    let grounded = s.on_ground;
+    update_face(s, &mut input.wish, &mut applied, grounded, cfg);
     // Upper bound on the speed reached during this step.
     let fly = if s.flying {
         2.0 * fly_speed(altitude(s, cfg))
@@ -145,19 +161,39 @@ fn substep(
         s.vel = (wish + up * climb) * fly_speed(altitude(s, cfg));
     } else {
         let mut vn = s.vel.dot(up);
+        let tangent = if s.on_ground {
+            wish * WALK_SPEED
+        } else {
+            air_steer(s.vel - up * vn, wish, h)
+        };
         if input.jump && s.on_ground {
             vn = JUMP_SPEED;
         }
-        let tangent = if s.on_ground || wish != DVec3::ZERO {
-            wish * WALK_SPEED
-        } else {
-            s.vel - up * s.vel.dot(up)
-        };
         s.vel = tangent + up * vn + gravity_dir(s, cfg) * (GRAVITY * h);
     }
+    // Captured before the move: walking off an edge, the tangent sweep
+    // carries the box past the edge, so the sweep itself reports airborne.
+    let grounded = s.on_ground;
     move_and_collide(s, h, world, gravity_dir(s, cfg));
     clamp_distance(s, cfg);
-    update_face(s, &mut input.wish, applied, cfg);
+    update_face(s, &mut input.wish, applied, grounded, cfg);
+}
+
+/// Air control: raises the component of `tangent` along `wish` toward
+/// `|wish| × WALK_SPEED` at `AIR_ACCEL`, never past it, and leaves the rest
+/// of the momentum alone.
+fn air_steer(tangent: DVec3, wish: DVec3, h: f64) -> DVec3 {
+    let len = wish.length();
+    if len < 1e-9 {
+        return tangent;
+    }
+    let dir = wish / len;
+    let along = tangent.dot(dir);
+    let want = len * WALK_SPEED;
+    if along >= want {
+        return tangent;
+    }
+    tangent + dir * ((along + AIR_ACCEL * h).min(want) - along)
 }
 
 /// Height above the plane of the current face.
@@ -177,14 +213,20 @@ pub fn gravity_dir(s: &PlayerState, cfg: &PlanetConfig) -> DVec3 {
     }
 }
 
-/// Re-evaluates the face. On a change, rotates `wish` (and `vel` while on
-/// the ground) by the shortest arc from the old up to the new one and
+/// Re-evaluates the face. On a change, rotates `wish` (and `vel` when
+/// `grounded`) by the shortest arc from the old up to the new one and
 /// appends it to `applied`.
-fn update_face(s: &mut PlayerState, wish: &mut DVec3, applied: &mut DQuat, cfg: &PlanetConfig) {
+fn update_face(
+    s: &mut PlayerState,
+    wish: &mut DVec3,
+    applied: &mut DQuat,
+    grounded: bool,
+    cfg: &PlanetConfig,
+) {
     let face = face_of(cfg, s.pos);
     if face != s.face {
         let q = DQuat::from_rotation_arc(s.face.normal(), face.normal());
-        if s.on_ground {
+        if grounded {
             s.vel = q * s.vel;
         }
         *wish = q * *wish;
@@ -314,9 +356,12 @@ mod tests {
         secs: f64,
         cfg: &PlanetConfig,
         world: &CubeSolid,
-    ) -> (Vec<Face>, f64) {
+    ) -> (Vec<Face>, f64, f64) {
         let mut faces = vec![s.face];
         let mut max_r: f64 = 0.0;
+        // Highest the collider rises above the face it is on, counted from
+        // the first face change on (an edge "hop").
+        let mut max_hop: f64 = 0.0;
         for _ in 0..(secs / DT).round() as usize {
             let old = s.face;
             let rot = step(s, &input, DT, world, cfg);
@@ -335,8 +380,13 @@ mod tests {
                 // Also catches a there-and-back flip inside one step.
                 assert!(rot.angle_between(DQuat::IDENTITY) < 1e-9, "{rot}");
             }
+            if faces.len() > 1 {
+                let r = s.pos - cfg.centre();
+                let hop = r.dot(s.face.normal()) - cfg.size as f64 / 2.0 - HALF_EXTENT;
+                max_hop = max_hop.max(hop);
+            }
         }
-        (faces, max_r)
+        (faces, max_r, max_hop)
     }
 
     #[test]
@@ -356,7 +406,7 @@ mod tests {
             ..MoveInput::default()
         };
         let mut faces = vec![Face::PosY];
-        let (rest, _) = walk(&mut s, input, 3.0, &cfg, &world);
+        let (rest, _, _) = walk(&mut s, input, 3.0, &cfg, &world);
         for f in rest {
             if faces.last() != Some(&f) {
                 faces.push(f);
@@ -382,7 +432,7 @@ mod tests {
         ] {
             let mut s = player(&cfg, start);
             step(&mut s, &MoveInput::default(), DT, &world, &cfg);
-            let (faces, _) = walk(&mut s, MoveInput::default(), 5.0, &cfg, &world);
+            let (faces, _, _) = walk(&mut s, MoveInput::default(), 5.0, &cfg, &world);
             assert!(faces.len() <= 2, "{start}: face flips: {faces:?}");
             assert!(s.on_ground, "{start}: {}", s.pos);
         }
@@ -397,9 +447,50 @@ mod tests {
             DVec3::new(100.0, 98.0, 99.0),
         ] {
             let mut s = player(&cfg, start);
-            let (faces, _) = walk(&mut s, MoveInput::default(), 5.0, &cfg, &world);
-            assert!(faces.len() <= 3, "{start}: face flips: {faces:?}");
+            let (faces, _, _) = walk(&mut s, MoveInput::default(), 5.0, &cfg, &world);
+            assert!(faces.len() <= 2, "{start}: face flips: {faces:?}");
             assert!(s.on_ground, "{start}: {}", s.pos);
+        }
+    }
+
+    /// Falls from `start` with `wish` held (rotated by each step's frame
+    /// rotation) until first landing. Returns the faces visited on the way.
+    fn fall_holding(start: DVec3, wish: DVec3) -> Vec<Face> {
+        let (cfg, world) = setup(64);
+        let mut s = player(&cfg, start);
+        let mut input = MoveInput {
+            wish,
+            ..MoveInput::default()
+        };
+        let mut faces = vec![s.face];
+        for _ in 0..(10.0 / DT) as usize {
+            input.wish = step(&mut s, &input, DT, &world, &cfg) * input.wish;
+            assert!(!inside_cube(64, s.pos), "clipped into cube at {}", s.pos);
+            if faces.last() != Some(&s.face) {
+                faces.push(s.face);
+            }
+            if s.on_ground {
+                return faces;
+            }
+        }
+        panic!(
+            "{start} wish {wish}: still airborne after 10 s at {}",
+            s.pos
+        );
+    }
+
+    #[test]
+    fn fall_above_edge_holding_a_direction_settles() {
+        // All starts are on PosX (x ≥ y). ±Y is toward / away from the top.
+        for start in [
+            DVec3::new(70.0, 70.0, 32.0),
+            DVec3::new(100.0, 99.0, 32.0),
+            DVec3::new(150.0, 140.0, 32.0),
+        ] {
+            for wish in [DVec3::NEG_Y, DVec3::Y] {
+                let faces = fall_holding(start, wish);
+                assert!(faces.len() <= 2, "{start} wish {wish}: {faces:?}");
+            }
         }
     }
 
@@ -476,9 +567,11 @@ mod tests {
             wish: DVec3::X,
             ..MoveInput::default()
         };
-        let (faces, _) = walk(&mut s, input, 5.0, &cfg, &world);
+        let (faces, _, hop) = walk(&mut s, input, 5.0, &cfg, &world);
         // Exactly one switch: no flicker between faces at the edge.
         assert_eq!(faces, vec![Face::PosY, Face::PosX]);
+        // Rolls over the edge instead of hopping off it.
+        assert!(hop <= 0.05, "hop {hop}");
         assert_eq!(s.face, Face::PosX);
         assert!(s.on_ground);
         assert!((s.pos.x - 64.4).abs() < 1e-6, "{}", s.pos);
@@ -512,8 +605,9 @@ mod tests {
                     wish: nb,
                     ..MoveInput::default()
                 };
-                let (visited, _) = walk(&mut s, input, 5.0, &cfg, &world);
+                let (visited, _, hop) = walk(&mut s, input, 5.0, &cfg, &world);
                 assert_eq!(visited, vec![a, b], "{a:?} -> {b:?}");
+                assert!(hop <= 0.05, "{a:?} -> {b:?}: hop {hop}");
                 assert!(s.on_ground, "{a:?} -> {b:?}");
                 let r = s.pos - cfg.centre();
                 assert!((r.dot(nb) - 32.4).abs() < 1e-6, "{a:?} -> {b:?}: {}", s.pos);
@@ -531,7 +625,7 @@ mod tests {
             wish,
             ..MoveInput::default()
         };
-        let (faces, max_r) = walk(&mut s, input, 5.0, &cfg, &world);
+        let (faces, max_r, _) = walk(&mut s, input, 5.0, &cfg, &world);
         assert!(s.on_ground);
         assert!(max_r <= 64.0, "max distance {max_r}");
         // Never bounces back to a face it left.
@@ -575,7 +669,7 @@ mod tests {
                 descend: true,
                 ..MoveInput::default()
             };
-            let (_, _) = walk(&mut s, dive, 20.0, &cfg, &world);
+            let (_, _, _) = walk(&mut s, dive, 20.0, &cfg, &world);
             assert!(s.on_ground, "size {size}");
             assert!(
                 (s.pos.y - (size as f64 + HALF_EXTENT)).abs() < 1e-6,
@@ -597,13 +691,29 @@ mod tests {
             wish: DVec3::X,
             ..MoveInput::default()
         };
-        let (_, max_r) = walk(&mut s, up, 20.0, &cfg, &world);
+        let (_, max_r, _) = walk(&mut s, up, 20.0, &cfg, &world);
         let limit = 3.0 * 64.0;
         assert!(max_r <= limit + 1e-9, "{max_r}");
         assert!((s.pos - cfg.centre()).length() > limit - 1e-6, "{}", s.pos);
         // Flight speed grows with altitude: 11 × (altitude / 32).
         assert!((fly_speed(160.0) - 55.0).abs() < 1e-9);
         assert!((fly_speed(5.0) - FLY_SPEED).abs() < 1e-9);
+    }
+
+    #[test]
+    fn set_flying_zeroes_velocity_on_toggle() {
+        let (cfg, _) = setup(64);
+        let mut s = player(&cfg, DVec3::new(32.0, 70.0, 32.0));
+        s.vel = DVec3::new(1.0, -5.0, 0.0);
+        set_flying(&mut s, false); // no toggle: velocity kept
+        assert_eq!(s.vel, DVec3::new(1.0, -5.0, 0.0));
+        set_flying(&mut s, true);
+        assert!(s.flying);
+        assert_eq!(s.vel, DVec3::ZERO);
+        s.vel = DVec3::splat(50.0);
+        set_flying(&mut s, false);
+        assert!(!s.flying);
+        assert_eq!(s.vel, DVec3::ZERO);
     }
 
     #[test]
