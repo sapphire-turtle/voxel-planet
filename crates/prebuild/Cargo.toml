@@ -1,0 +1,9 @@
+[package]
+name = "prebuild"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+planet = { path = "../planet" }
+glam = { workspace = true }
+noise = "0.9"
