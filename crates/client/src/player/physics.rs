@@ -562,7 +562,11 @@ mod tests {
              {touchdown:.1} b/s (face), {swing:.1} b/s (perpendicular to gravity)",
             s.face
         );
-        assert!(from_edge <= 128.0, "landed {from_edge} blocks from the edge at {}", s.pos);
+        assert!(
+            from_edge <= 128.0,
+            "landed {from_edge} blocks from the edge at {}",
+            s.pos
+        );
     }
 
     #[test]

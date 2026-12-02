@@ -57,9 +57,16 @@ impl Generator {
     fn cell_at(&self, p: IVec3) -> Cell {
         let m = self.block_at(p);
         let exposed = m != Material::Air
-            && [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z]
-                .iter()
-                .any(|&d| self.block_at(p + d) == Material::Air);
+            && [
+                IVec3::X,
+                IVec3::NEG_X,
+                IVec3::Y,
+                IVec3::NEG_Y,
+                IVec3::Z,
+                IVec3::NEG_Z,
+            ]
+            .iter()
+            .any(|&d| self.block_at(p + d) == Material::Air);
         Cell::new(m, exposed)
     }
 
@@ -96,7 +103,12 @@ mod tests {
     #[test]
     fn interior_chunk_is_uniform_stone() {
         let g = gen_size(128, 1);
-        let c = g.chunk(ChunkKey { level: 0, x: 1, y: 1, z: 1 });
+        let c = g.chunk(ChunkKey {
+            level: 0,
+            x: 1,
+            y: 1,
+            z: 1,
+        });
         assert_eq!(c, ChunkData::Uniform(Cell::new(Material::Stone, false)));
     }
 
@@ -131,7 +143,12 @@ mod tests {
 
     #[test]
     fn deterministic_for_seed() {
-        let key = ChunkKey { level: 0, x: 0, y: 0, z: 0 };
+        let key = ChunkKey {
+            level: 0,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
         let a = gen_size(64, 7).chunk(key);
         assert_eq!(a, gen_size(64, 7).chunk(key));
         let differs = (0..4u64).any(|d| gen_size(64, 8 + d).chunk(key) != a);
@@ -147,7 +164,11 @@ mod tests {
         for z in 0..128 {
             for x in 0..128 {
                 let p = IVec3::new(x, 0, z);
-                assert_eq!(small.block_at(p), big.block_at(p * IVec3::new(8, 1, 8)), "{p}");
+                assert_eq!(
+                    small.block_at(p),
+                    big.block_at(p * IVec3::new(8, 1, 8)),
+                    "{p}"
+                );
             }
         }
         assert_eq!(surface_scale(512), 1.0 / 96.0);

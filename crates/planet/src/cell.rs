@@ -60,7 +60,12 @@ mod tests {
 
     #[test]
     fn cell_roundtrip() {
-        for m in [Material::Air, Material::Stone, Material::Grass, Material::Water] {
+        for m in [
+            Material::Air,
+            Material::Stone,
+            Material::Grass,
+            Material::Water,
+        ] {
             for e in [false, true] {
                 let c = Cell::new(m, e);
                 assert_eq!(c.material(), m);

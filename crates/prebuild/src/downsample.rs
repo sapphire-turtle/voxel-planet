@@ -5,13 +5,21 @@ use planet::{Cell, ChunkData, ChunkKey, Material, PlanetConfig};
 /// Combines one parent cell from its 2x2x2 child cells. `level` and `g` are the
 /// parent cell's level and global cell coordinates.
 fn combine(children: &[Cell; 8], level: u8, g: [u32; 3]) -> Cell {
-    let solid: Vec<Cell> = children.iter().copied().filter(|c| c.material().is_solid()).collect();
+    let solid: Vec<Cell> = children
+        .iter()
+        .copied()
+        .filter(|c| c.material().is_solid())
+        .collect();
     if solid.len() * 2 < children.len() {
         return Cell::new(Material::Air, false);
     }
     let exposed_any = children.iter().any(|c| c.exposed());
     let exposed_solid: Vec<Cell> = solid.iter().copied().filter(|c| c.exposed()).collect();
-    let voters = if exposed_solid.is_empty() { &solid } else { &exposed_solid };
+    let voters = if exposed_solid.is_empty() {
+        &solid
+    } else {
+        &exposed_solid
+    };
     let mut counts = [0u32; 4];
     for c in voters {
         counts[c.material() as usize] += 1;
@@ -69,7 +77,11 @@ pub fn downsample(
 
     // Fast path: every child chunk uniform with one shared cell.
     let span = (2 * pn / cn).max(1);
-    let base = [2 * parent.x * pn / cn, 2 * parent.y * pn / cn, 2 * parent.z * pn / cn];
+    let base = [
+        2 * parent.x * pn / cn,
+        2 * parent.y * pn / cn,
+        2 * parent.z * pn / cn,
+    ];
     let mut shared: Option<Cell> = None;
     let mut all_same = true;
     'scan: for dz in 0..span {
@@ -106,8 +118,17 @@ pub fn downsample(
                 let mut kids = [Cell(0); 8];
                 for (i, kid) in kids.iter_mut().enumerate() {
                     let i = i as u32;
-                    let c = [2 * g[0] + (i & 1), 2 * g[1] + (i >> 1 & 1), 2 * g[2] + (i >> 2 & 1)];
-                    let key = ChunkKey { level: child_level, x: c[0] / cn, y: c[1] / cn, z: c[2] / cn };
+                    let c = [
+                        2 * g[0] + (i & 1),
+                        2 * g[1] + (i >> 1 & 1),
+                        2 * g[2] + (i >> 2 & 1),
+                    ];
+                    let key = ChunkKey {
+                        level: child_level,
+                        x: c[0] / cn,
+                        y: c[1] / cn,
+                        z: c[2] / cn,
+                    };
                     let idx = fetch(&mut fetched, children, key);
                     *kid = fetched[idx].1.get(cn, c[0] % cn, c[1] % cn, c[2] % cn);
                 }
@@ -138,7 +159,12 @@ mod tests {
             cells[x + 32 * (y + 32 * z)] = *k;
         }
         let child = ChunkData::from_cells(cells.into_boxed_slice());
-        let parent = ChunkKey { level: 1, x: 0, y: 0, z: 0 };
+        let parent = ChunkKey {
+            level: 1,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
         downsample(&cfg, parent, &|_| child.clone()).get(32, 0, 0, 0)
     }
 
@@ -158,7 +184,10 @@ mod tests {
     #[test]
     fn air_majority_is_air() {
         let s = c(Material::Stone, true);
-        assert_eq!(one([s, s, s, AIR, AIR, AIR, AIR, AIR]), Cell::new(Material::Air, false));
+        assert_eq!(
+            one([s, s, s, AIR, AIR, AIR, AIR, AIR]),
+            Cell::new(Material::Air, false)
+        );
     }
 
     #[test]
@@ -195,7 +224,12 @@ mod tests {
     fn uniform_children_fast_path() {
         let cfg = PlanetConfig::new(64).unwrap();
         let u = ChunkData::Uniform(c(Material::Stone, false));
-        let parent = ChunkKey { level: 1, x: 0, y: 0, z: 0 };
+        let parent = ChunkKey {
+            level: 1,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
         assert_eq!(downsample(&cfg, parent, &|_| u.clone()), u);
     }
 
@@ -226,8 +260,17 @@ mod tests {
             }
             level = next;
         }
-        let top = level[&ChunkKey { level: cfg.levels() - 1, x: 0, y: 0, z: 0 }].get(1, 0, 0, 0);
+        let top = level[&ChunkKey {
+            level: cfg.levels() - 1,
+            x: 0,
+            y: 0,
+            z: 0,
+        }]
+            .get(1, 0, 0, 0);
         assert!(top.exposed());
-        assert!(matches!(top.material(), Material::Grass | Material::Water), "{top:?}");
+        assert!(
+            matches!(top.material(), Material::Grass | Material::Water),
+            "{top:?}"
+        );
     }
 }

@@ -46,7 +46,10 @@ pub fn mesh_chunk(cfg: &PlanetConfig, key: ChunkKey, data: &ChunkData) -> MeshDa
                         let visible = if (0..n as i64).contains(&nb) {
                             let mut q = c;
                             q[axis] = nb;
-                            !data.get(n, q[0] as u32, q[1] as u32, q[2] as u32).material().is_solid()
+                            !data
+                                .get(n, q[0] as u32, q[1] as u32, q[2] as u32)
+                                .material()
+                                .is_solid()
                         } else {
                             let w = origin[axis] + nb * cs;
                             w < 0 || w >= size
@@ -73,7 +76,8 @@ pub fn mesh_chunk(cfg: &PlanetConfig, key: ChunkKey, data: &ChunkData) -> MeshDa
                             m.normals.push(normal);
                             m.colors.push(mat.color());
                         }
-                        m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                        m.indices
+                            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
                     }
                 }
             }
@@ -99,7 +103,12 @@ mod tests {
     #[test]
     fn mesh_top_surface_chunk() {
         let cfg = PlanetConfig::new(128).unwrap();
-        let key = ChunkKey { level: 0, x: 1, y: 3, z: 1 };
+        let key = ChunkKey {
+            level: 0,
+            x: 1,
+            y: 3,
+            z: 1,
+        };
         let m = mesh_chunk(&cfg, key, &uniform_exposed(Material::Grass));
         assert_eq!(m.positions.len(), 32 * 32 * 4);
         assert_eq!(m.indices.len(), 32 * 32 * 6);
@@ -115,15 +124,29 @@ mod tests {
     #[test]
     fn mesh_interior_is_empty() {
         let cfg = PlanetConfig::new(128).unwrap();
-        let key = ChunkKey { level: 0, x: 1, y: 1, z: 1 };
-        assert!(mesh_chunk(&cfg, key, &uniform(Material::Stone)).indices.is_empty());
+        let key = ChunkKey {
+            level: 0,
+            x: 1,
+            y: 1,
+            z: 1,
+        };
+        assert!(
+            mesh_chunk(&cfg, key, &uniform(Material::Stone))
+                .indices
+                .is_empty()
+        );
     }
 
     #[test]
     fn mesh_coarse_scales_quads() {
         let cfg = PlanetConfig::new(256).unwrap();
         // Level 1 chunks span 64 blocks; (1,3,1) touches only +Y.
-        let key = ChunkKey { level: 1, x: 1, y: 3, z: 1 };
+        let key = ChunkKey {
+            level: 1,
+            x: 1,
+            y: 3,
+            z: 1,
+        };
         let m = mesh_chunk(&cfg, key, &uniform_exposed(Material::Grass));
         assert_eq!(m.positions.len(), 32 * 32 * 4);
         let (a, b) = (m.positions[0], m.positions[1]);
@@ -135,7 +158,16 @@ mod tests {
     fn mesh_skips_unexposed_cells() {
         let cfg = PlanetConfig::new(128).unwrap();
         // A surface chunk (touches +Y) whose solid cells all lack the exposed bit.
-        let key = ChunkKey { level: 0, x: 1, y: 3, z: 1 };
-        assert!(mesh_chunk(&cfg, key, &uniform(Material::Grass)).indices.is_empty());
+        let key = ChunkKey {
+            level: 0,
+            x: 1,
+            y: 3,
+            z: 1,
+        };
+        assert!(
+            mesh_chunk(&cfg, key, &uniform(Material::Grass))
+                .indices
+                .is_empty()
+        );
     }
 }

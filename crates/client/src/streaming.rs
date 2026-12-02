@@ -5,12 +5,12 @@ use crate::selection::PlanetSelection;
 use bevy::asset::RenderAssetUsages;
 use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use planet::{
     Cell, ChunkData, ChunkKey, DEFAULT_LOD_FACTOR, MeshData, PlanetConfig, RegionEntry, RegionKey,
     manifest_path, mesh_chunk, region_path, select_chunks,
 };
-use bevy::platform::time::Instant;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -489,7 +489,10 @@ mod tests {
         use std::time::Duration;
         // The first chunk is always meshed, however long the frame already took.
         assert!(!mesh_budget_spent(0, Duration::from_millis(100)));
-        assert!(!mesh_budget_spent(5, MESH_BUDGET - Duration::from_micros(1)));
+        assert!(!mesh_budget_spent(
+            5,
+            MESH_BUDGET - Duration::from_micros(1)
+        ));
         assert!(mesh_budget_spent(1, MESH_BUDGET));
     }
 

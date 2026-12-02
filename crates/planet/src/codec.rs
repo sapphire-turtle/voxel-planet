@@ -222,7 +222,12 @@ mod tests {
         ChunkKey { level: 0, x, y, z }
     }
     fn rk() -> RegionKey {
-        RegionKey { level: 0, x: 0, y: 0, z: 0 }
+        RegionKey {
+            level: 0,
+            x: 0,
+            y: 0,
+            z: 0,
+        }
     }
     fn sample() -> Region {
         let mut dense: Vec<Cell> = (0..32 * 32 * 32).map(|i| Cell((i % 4) as u8)).collect();
@@ -232,7 +237,10 @@ mod tests {
             chunks: vec![
                 (ck(0, 0, 0), ChunkData::Uniform(Cell(0))),
                 (ck(1, 2, 3), ChunkData::Dense(dense.into())),
-                (ck(7, 7, 7), ChunkData::Uniform(Cell::new(Material::Stone, false))),
+                (
+                    ck(7, 7, 7),
+                    ChunkData::Uniform(Cell::new(Material::Stone, false)),
+                ),
             ],
         }
     }
@@ -294,12 +302,18 @@ mod tests {
     fn decode_rejects_unknown_material() {
         let mut p = header(1);
         p.extend_from_slice(&[0, 0, 0, TAG_UNIFORM, 0x45]);
-        assert_eq!(decode_region(&wrap(&p)), Err(CodecError::UnknownMaterial(0x45)));
+        assert_eq!(
+            decode_region(&wrap(&p)),
+            Err(CodecError::UnknownMaterial(0x45))
+        );
 
         let mut p = header(1);
         p.extend_from_slice(&[0, 0, 0, TAG_DENSE, 2]);
         p.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 9]);
-        assert_eq!(decode_region(&wrap(&p)), Err(CodecError::UnknownMaterial(9)));
+        assert_eq!(
+            decode_region(&wrap(&p)),
+            Err(CodecError::UnknownMaterial(9))
+        );
     }
 
     #[test]
@@ -329,7 +343,15 @@ mod tests {
             levels: 10,
             regions: vec![
                 (rk(), RegionEntry::File),
-                (RegionKey { level: 1, x: 1, y: 0, z: 2 }, RegionEntry::Uniform(Cell(1))),
+                (
+                    RegionKey {
+                        level: 1,
+                        x: 1,
+                        y: 0,
+                        z: 2,
+                    },
+                    RegionEntry::Uniform(Cell(1)),
+                ),
             ],
         };
         assert_eq!(Manifest::from_ron(&m.to_ron().unwrap()).unwrap(), m);
@@ -347,9 +369,22 @@ mod tests {
     #[test]
     fn chunk_parent_child() {
         let cfg = PlanetConfig::new(512).unwrap();
-        let k = ChunkKey { level: 0, x: 3, y: 5, z: 7 };
+        let k = ChunkKey {
+            level: 0,
+            x: 3,
+            y: 5,
+            z: 7,
+        };
         let p = k.parent().unwrap();
-        assert_eq!(p, ChunkKey { level: 1, x: 1, y: 2, z: 3 });
+        assert_eq!(
+            p,
+            ChunkKey {
+                level: 1,
+                x: 1,
+                y: 2,
+                z: 3
+            }
+        );
         assert!(p.children(&cfg).contains(&k));
     }
 
@@ -357,18 +392,42 @@ mod tests {
     fn children_clamp_at_top_levels() {
         let cfg = PlanetConfig::new(512).unwrap();
         // level 5 (16 cells, 1 chunk) -> level 4 (32 cells, 1 chunk)
-        let k = ChunkKey { level: 5, x: 0, y: 0, z: 0 };
-        assert!(k
-            .children(&cfg)
-            .iter()
-            .all(|c| *c == ChunkKey { level: 4, x: 0, y: 0, z: 0 }));
+        let k = ChunkKey {
+            level: 5,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
+        assert!(k.children(&cfg).iter().all(|c| *c
+            == ChunkKey {
+                level: 4,
+                x: 0,
+                y: 0,
+                z: 0
+            }));
     }
 
     #[test]
     fn region_and_path() {
-        assert_eq!(ck(9, 0, 17).region(), RegionKey { level: 0, x: 1, y: 0, z: 2 });
         assert_eq!(
-            region_path(512, &RegionKey { level: 2, x: 1, y: 2, z: 3 }),
+            ck(9, 0, 17).region(),
+            RegionKey {
+                level: 0,
+                x: 1,
+                y: 0,
+                z: 2
+            }
+        );
+        assert_eq!(
+            region_path(
+                512,
+                &RegionKey {
+                    level: 2,
+                    x: 1,
+                    y: 2,
+                    z: 3
+                }
+            ),
             "planet/512/L2/1_2_3.vpr"
         );
         assert_eq!(manifest_path(512), "planet/512/manifest.ron");

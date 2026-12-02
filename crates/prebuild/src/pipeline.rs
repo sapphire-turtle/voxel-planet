@@ -60,7 +60,12 @@ fn region_chunks(cfg: &PlanetConfig, key: RegionKey) -> Vec<ChunkKey> {
     for z in range(key.z) {
         for y in range(key.y) {
             for x in range(key.x) {
-                out.push(ChunkKey { level: key.level, x, y, z });
+                out.push(ChunkKey {
+                    level: key.level,
+                    x,
+                    y,
+                    z,
+                });
             }
         }
     }
@@ -134,7 +139,9 @@ fn build_region(
             Loaded::Uniform(c) => ChunkData::Uniform(*c),
             Loaded::Chunks(m) => m[&ck].clone(),
         };
-        keys.into_iter().map(|k| (k, downsample(cfg, k, &fetch))).collect()
+        keys.into_iter()
+            .map(|k| (k, downsample(cfg, k, &fetch)))
+            .collect()
     };
     store(cfg, out_root, key, chunks)
 }
@@ -143,14 +150,21 @@ fn build_region(
 pub fn build(cfg: PlanetConfig, seed: u64, out_root: &Path) -> Result<BuildStats> {
     let start = Instant::now();
     let generator = Generator::new(cfg, seed);
-    let mut manifest = Manifest { size: cfg.size, seed, levels: cfg.levels(), regions: Vec::new() };
+    let mut manifest = Manifest {
+        size: cfg.size,
+        seed,
+        levels: cfg.levels(),
+        regions: Vec::new(),
+    };
     let mut stats = Vec::new();
     let mut prev: HashMap<RegionKey, RegionEntry> = HashMap::new();
 
     for level in 0..cfg.levels() {
         let n = regions_per_axis(&cfg, level);
         let keys: Vec<RegionKey> = (0..n)
-            .flat_map(|z| (0..n).flat_map(move |y| (0..n).map(move |x| RegionKey { level, x, y, z })))
+            .flat_map(|z| {
+                (0..n).flat_map(move |y| (0..n).map(move |x| RegionKey { level, x, y, z }))
+            })
             .collect();
         let results: Vec<(RegionKey, RegionEntry, u64)> = keys
             .into_par_iter()
@@ -176,17 +190,29 @@ pub fn build(cfg: PlanetConfig, seed: u64, out_root: &Path) -> Result<BuildStats
     std::fs::create_dir_all(manifest_path.parent().expect("manifest has a parent"))?;
     std::fs::write(&manifest_path, manifest.to_ron()?)?;
     let bytes = stats.iter().map(|s| s.bytes).sum();
-    Ok(BuildStats { levels: stats, bytes, elapsed: start.elapsed() })
+    Ok(BuildStats {
+        levels: stats,
+        bytes,
+        elapsed: start.elapsed(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn read_chunk(cfg: &PlanetConfig, root: &Path, manifest: &Manifest, key: ChunkKey) -> ChunkData {
+    fn read_chunk(
+        cfg: &PlanetConfig,
+        root: &Path,
+        manifest: &Manifest,
+        key: ChunkKey,
+    ) -> ChunkData {
         let rk = key.region();
-        let (_, entry) =
-            manifest.regions.iter().find(|(k, _)| *k == rk).expect("region in manifest");
+        let (_, entry) = manifest
+            .regions
+            .iter()
+            .find(|(k, _)| *k == rk)
+            .expect("region in manifest");
         match load_region(cfg, root, rk, *entry).unwrap() {
             Loaded::Uniform(c) => ChunkData::Uniform(c),
             Loaded::Chunks(m) => m[&key].clone(),
@@ -211,14 +237,36 @@ mod tests {
             }
         }
 
-        let top = read_chunk(&cfg, dir.path(), &manifest, ChunkKey { level: 6, x: 0, y: 0, z: 0 });
-        let ChunkData::Uniform(cell) = top else { panic!("top chunk not uniform") };
+        let top = read_chunk(
+            &cfg,
+            dir.path(),
+            &manifest,
+            ChunkKey {
+                level: 6,
+                x: 0,
+                y: 0,
+                z: 0,
+            },
+        );
+        let ChunkData::Uniform(cell) = top else {
+            panic!("top chunk not uniform")
+        };
         assert!(cell.exposed());
-        assert!(matches!(cell.material(), planet::Material::Grass | planet::Material::Water));
+        assert!(matches!(
+            cell.material(),
+            planet::Material::Grass | planet::Material::Water
+        ));
 
-        let parent = ChunkKey { level: 2, x: 0, y: 0, z: 0 };
+        let parent = ChunkKey {
+            level: 2,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
         let on_disk = read_chunk(&cfg, dir.path(), &manifest, parent);
-        let expected = downsample(&cfg, parent, &|k| read_chunk(&cfg, dir.path(), &manifest, k));
+        let expected = downsample(&cfg, parent, &|k| {
+            read_chunk(&cfg, dir.path(), &manifest, k)
+        });
         assert_eq!(on_disk, expected);
     }
 }

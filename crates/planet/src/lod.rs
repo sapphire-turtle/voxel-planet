@@ -32,12 +32,23 @@ fn nominal_extent(level: u8) -> f64 {
 /// are skipped (they never produce faces). The result has no duplicates or overlaps.
 pub fn select_chunks(cfg: &PlanetConfig, camera: DVec3, lod_factor: f64) -> Vec<ChunkKey> {
     let mut out = Vec::new();
-    let top = ChunkKey { level: cfg.levels() - 1, x: 0, y: 0, z: 0 };
+    let top = ChunkKey {
+        level: cfg.levels() - 1,
+        x: 0,
+        y: 0,
+        z: 0,
+    };
     visit(cfg, camera, lod_factor, top, &mut out);
     out
 }
 
-fn visit(cfg: &PlanetConfig, camera: DVec3, lod_factor: f64, key: ChunkKey, out: &mut Vec<ChunkKey>) {
+fn visit(
+    cfg: &PlanetConfig,
+    camera: DVec3,
+    lod_factor: f64,
+    key: ChunkKey,
+    out: &mut Vec<ChunkKey>,
+) {
     if !touches_surface(cfg, key) {
         return;
     }
@@ -71,7 +82,9 @@ mod tests {
         let sel = select_chunks(&cfg, DVec3::new(256.0, 600.0, 256.0), DEFAULT_LOD_FACTOR);
         let mut s: u64 = 12345;
         let mut rnd = |m: u32| {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((s >> 33) as u32) % m
         };
         for _ in 0..2000 {
@@ -95,7 +108,11 @@ mod tests {
     #[test]
     fn selection_far_is_coarse() {
         let cfg = PlanetConfig::new(512).unwrap();
-        let sel = select_chunks(&cfg, DVec3::new(256.0, 256.0 + 3.0 * 512.0, 256.0), DEFAULT_LOD_FACTOR);
+        let sel = select_chunks(
+            &cfg,
+            DVec3::new(256.0, 256.0 + 3.0 * 512.0, 256.0),
+            DEFAULT_LOD_FACTOR,
+        );
         assert!(!sel.is_empty() && sel.len() <= 64, "{}", sel.len());
         assert!(sel.iter().all(|k| k.level >= cfg.levels() - 6));
     }
@@ -103,8 +120,20 @@ mod tests {
     #[test]
     fn overview_shows_32_cell_level() {
         let cfg = PlanetConfig::new(512).unwrap();
-        let sel = select_chunks(&cfg, DVec3::new(256.0, 256.0 + 2.5 * 512.0, 256.0), DEFAULT_LOD_FACTOR);
-        assert_eq!(sel, vec![ChunkKey { level: 4, x: 0, y: 0, z: 0 }]);
+        let sel = select_chunks(
+            &cfg,
+            DVec3::new(256.0, 256.0 + 2.5 * 512.0, 256.0),
+            DEFAULT_LOD_FACTOR,
+        );
+        assert_eq!(
+            sel,
+            vec![ChunkKey {
+                level: 4,
+                x: 0,
+                y: 0,
+                z: 0
+            }]
+        );
         assert_eq!(cfg.chunk_cells(4), 32);
     }
 

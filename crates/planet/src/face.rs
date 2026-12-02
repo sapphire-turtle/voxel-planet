@@ -66,7 +66,14 @@ mod tests {
 
     #[test]
     fn gravity_is_minus_normal() {
-        for f in [Face::PosX, Face::NegX, Face::PosY, Face::NegY, Face::PosZ, Face::NegZ] {
+        for f in [
+            Face::PosX,
+            Face::NegX,
+            Face::PosY,
+            Face::NegY,
+            Face::PosZ,
+            Face::NegZ,
+        ] {
             assert_eq!(f.gravity(), -f.normal());
         }
     }
