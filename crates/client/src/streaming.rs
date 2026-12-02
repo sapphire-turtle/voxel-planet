@@ -6,13 +6,19 @@ use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use planet::{
-    Cell, ChunkData, ChunkKey, MeshData, PlanetConfig, RegionEntry, RegionKey, manifest_path,
-    mesh_chunk, region_path,
+    Cell, ChunkData, ChunkKey, DEFAULT_LOD_FACTOR, MeshData, PlanetConfig, RegionEntry, RegionKey,
+    manifest_path, mesh_chunk, region_path, select_chunks,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Upper bound on chunks meshed per frame.
 pub const MESH_BUDGET_PER_FRAME: usize = 8;
+
+/// Camera movement (blocks) that triggers a re-selection.
+pub const RESELECT_MOVE: f64 = 1.0;
+
+/// Re-selection period (seconds) even when the camera is still.
+pub const RESELECT_INTERVAL: f32 = 0.25;
 
 /// The chunk a rendered entity shows.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +84,14 @@ impl Plugin for StreamingPlugin {
             .add_systems(Startup, setup_streaming)
             .add_systems(
                 Update,
-                (index_manifest, request_regions, mesh_ready_chunks).chain(),
+                (
+                    update_wanted,
+                    index_manifest,
+                    request_regions,
+                    mesh_ready_chunks,
+                    retire_chunks,
+                )
+                    .chain(),
             );
     }
 }
@@ -190,6 +203,15 @@ pub fn validate_chunk(cfg: &PlanetConfig, key: ChunkKey, data: &ChunkData) -> Re
     Ok(())
 }
 
+/// Why a chunk can never load.
+#[derive(Debug)]
+enum ChunkError {
+    /// Its whole region is unavailable; that was logged once when it happened.
+    RegionUnavailable,
+    /// This chunk's data is bad; the caller logs the message.
+    Bad(String),
+}
+
 /// The chunk's data, `Ok(None)` if not loaded yet, `Err` if it can never load.
 fn chunk_data(
     cfg: &PlanetConfig,
@@ -197,29 +219,104 @@ fn chunk_data(
     source: &mut RegionSource,
     regions: &Assets<RegionAsset>,
     server: &AssetServer,
-) -> Result<Option<ChunkData>, String> {
+) -> Result<Option<ChunkData>, ChunkError> {
     let data = match source {
-        RegionSource::Failed => return Err(format!("region of chunk {key:?} is unavailable")),
+        RegionSource::Failed => return Err(ChunkError::RegionUnavailable),
         RegionSource::Uniform(c) => ChunkData::Uniform(*c),
         RegionSource::File(handle) => match regions.get(&*handle) {
-            Some(RegionAsset(region)) => region
-                .chunks
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, d)| d.clone())
-                .ok_or_else(|| format!("chunk {key:?} is missing from its region file"))?,
+            Some(region) => region.chunk(&key).cloned().ok_or_else(|| {
+                ChunkError::Bad(format!("chunk {key:?} is missing from its region file"))
+            })?,
             None => {
                 if let bevy::asset::LoadState::Failed(e) = server.load_state(&*handle) {
                     error!("failed to load region {:?}: {e}", key.region());
                     *source = RegionSource::Failed;
-                    return Err(format!("region of chunk {key:?} failed to load"));
+                    return Err(ChunkError::RegionUnavailable);
                 }
                 return Ok(None);
             }
         },
     };
-    validate_chunk(cfg, key, &data)?;
+    validate_chunk(cfg, key, &data).map_err(ChunkError::Bad)?;
     Ok(Some(data))
+}
+
+/// Re-selects the wanted chunks when the camera has moved more than
+/// `RESELECT_MOVE` blocks since the last selection, or every `RESELECT_INTERVAL`
+/// seconds. The wanted list is ordered nearest-first so near chunks mesh first.
+pub fn update_wanted(
+    time: Res<Time>,
+    selection: Res<PlanetSelection>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    mut wanted: ResMut<WantedChunks>,
+    mut last: Local<Option<(DVec3, f32)>>,
+) {
+    let Ok(camera) = cameras.single() else {
+        return;
+    };
+    let cfg = selection.cfg;
+    let pos = camera.translation.as_dvec3();
+    let now = time.elapsed_secs();
+    if let Some((last_pos, last_time)) = *last
+        && pos.distance(last_pos) <= RESELECT_MOVE
+        && now - last_time < RESELECT_INTERVAL
+    {
+        return;
+    }
+    *last = Some((pos, now));
+    let eye = point_outside_cube(cfg.size as f64, pos);
+    let mut keys = select_chunks(&cfg, eye, DEFAULT_LOD_FACTOR);
+    let dist = |k: &ChunkKey| {
+        let (min, max) = k.block_aabb(&cfg);
+        (min + max)
+            .mul_add(DVec3::splat(0.5), -eye)
+            .length_squared()
+    };
+    keys.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+    if keys != wanted.0 {
+        wanted.0 = keys;
+    }
+}
+
+/// Despawns shown chunks that are no longer needed (see `retire_ready`),
+/// forgets requested/failed chunks that are no longer wanted, and drops
+/// region handles nothing references any more.
+pub fn retire_chunks(mut commands: Commands, mut set: ResMut<ChunkSet>, wanted: Res<WantedChunks>) {
+    let set = &mut *set;
+    let wanted_set: HashSet<ChunkKey> = wanted.0.iter().copied().collect();
+    let before = set.chunks.len();
+    // Not shown yet: nothing to keep once unwanted.
+    set.chunks
+        .retain(|k, s| wanted_set.contains(k) || matches!(s.state, ChunkState::Ready(_)));
+    let mut changed = set.chunks.len() != before;
+
+    let shown: Vec<ChunkKey> = set
+        .chunks
+        .iter()
+        .filter(|(k, s)| matches!(s.state, ChunkState::Ready(_)) && !wanted_set.contains(*k))
+        .map(|(k, _)| *k)
+        .collect();
+    if !shown.is_empty() {
+        let ready: HashSet<ChunkKey> = set
+            .chunks
+            .iter()
+            .filter(|(_, s)| matches!(s.state, ChunkState::Ready(_)))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in retire_ready(&shown, &wanted_set, &ready) {
+            if let Some(ChunkSlot {
+                state: ChunkState::Ready(entity),
+            }) = set.chunks.remove(&key)
+            {
+                commands.entity(entity).despawn();
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let used: HashSet<RegionKey> = set.chunks.keys().map(|k| k.region()).collect();
+        set.regions.retain(|rk, _| used.contains(rk));
+    }
 }
 
 pub fn chunk_mesh(data: MeshData) -> Mesh {
@@ -266,7 +363,9 @@ pub fn mesh_ready_chunks(
             Ok(Some(data)) => data,
             Ok(None) => continue,
             Err(e) => {
-                error!("{e}");
+                if let ChunkError::Bad(msg) = e {
+                    error!("{msg}");
+                }
                 slot.state = ChunkState::Failed;
                 continue;
             }
@@ -307,9 +406,127 @@ pub fn mesh_ready_chunks(
     }
 }
 
+/// True if the two chunks cover overlapping blocks: equal, or one is an
+/// ancestor of the other.
+fn overlaps(a: ChunkKey, b: ChunkKey) -> bool {
+    let (fine, coarse) = if a.level <= b.level { (a, b) } else { (b, a) };
+    let d = u32::from(coarse.level - fine.level);
+    fine.x >> d == coarse.x && fine.y >> d == coarse.y && fine.z >> d == coarse.z
+}
+
+/// The shown chunks that can be retired now without leaving a hole: those not
+/// wanted whose overlapping wanted chunks (ancestor or descendants) are all
+/// ready. A shown chunk with no overlapping wanted chunk (it left the surface
+/// set) is retired immediately.
+pub fn retire_ready(
+    shown: &[ChunkKey],
+    wanted: &HashSet<ChunkKey>,
+    ready: &HashSet<ChunkKey>,
+) -> Vec<ChunkKey> {
+    shown
+        .iter()
+        .copied()
+        .filter(|s| !wanted.contains(s))
+        .filter(|&s| {
+            wanted
+                .iter()
+                .filter(|&&w| overlaps(w, s))
+                .all(|w| ready.contains(w))
+        })
+        .collect()
+}
+
+/// Moves a camera point out of the planet cube `[0, size)^3`, which
+/// `select_chunks` cannot handle: inside, it goes 0.5 block beyond the nearest face.
+pub fn point_outside_cube(size: f64, p: DVec3) -> DVec3 {
+    let inside = p.cmpge(DVec3::ZERO).all() && p.cmplt(DVec3::splat(size)).all();
+    if !inside {
+        return p;
+    }
+    let mut best = (f64::INFINITY, 0usize, 0.0);
+    for axis in 0..3 {
+        for (dist, target) in [(p[axis], -0.5), (size - p[axis], size + 0.5)] {
+            if dist < best.0 {
+                best = (dist, axis, target);
+            }
+        }
+    }
+    let mut out = p;
+    out[best.1] = best.2;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(level: u8, x: u32, y: u32, z: u32) -> ChunkKey {
+        ChunkKey { level, x, y, z }
+    }
+
+    fn set(keys: &[ChunkKey]) -> HashSet<ChunkKey> {
+        keys.iter().copied().collect()
+    }
+
+    #[test]
+    fn retire_ready_waits_for_all_children() {
+        let cfg = PlanetConfig::new(512).unwrap();
+        let parent = key(3, 1, 0, 0);
+        let kids = parent.children(&cfg);
+        let wanted = set(&kids);
+        let seven = set(&kids[..7]);
+        assert!(retire_ready(&[parent], &wanted, &seven).is_empty());
+        assert_eq!(retire_ready(&[parent], &wanted, &wanted), vec![parent]);
+    }
+
+    #[test]
+    fn retire_ready_coarsening() {
+        let cfg = PlanetConfig::new(512).unwrap();
+        let parent = key(3, 1, 0, 0);
+        let kids = parent.children(&cfg);
+        let wanted = set(&[parent]);
+        assert!(retire_ready(&kids, &wanted, &set(&[])).is_empty());
+        let mut out = retire_ready(&kids, &wanted, &wanted);
+        let mut expect = kids.to_vec();
+        out.sort_by_key(|k| (k.x, k.y, k.z));
+        expect.sort_by_key(|k| (k.x, k.y, k.z));
+        assert_eq!(out, expect);
+    }
+
+    #[test]
+    fn retire_ready_unrelated_immediately() {
+        let far = key(0, 9, 0, 0);
+        let wanted = set(&[key(3, 0, 0, 0)]);
+        assert_eq!(retire_ready(&[far], &wanted, &set(&[])), vec![far]);
+    }
+
+    #[test]
+    fn retire_ready_keeps_wanted_chunks() {
+        let k = key(2, 0, 0, 0);
+        let wanted = set(&[k]);
+        assert!(retire_ready(&[k], &wanted, &wanted).is_empty());
+    }
+
+    #[test]
+    fn point_outside_cube_pushes_out_nearest_face() {
+        let size = 512.0;
+        let out = DVec3::new(256.0, 700.0, 256.0);
+        assert_eq!(point_outside_cube(size, out), out);
+        let neg = DVec3::new(-1.0, 5.0, 5.0);
+        assert_eq!(point_outside_cube(size, neg), neg);
+        assert_eq!(
+            point_outside_cube(size, DVec3::new(256.0, 500.0, 256.0)),
+            DVec3::new(256.0, 512.5, 256.0)
+        );
+        assert_eq!(
+            point_outside_cube(size, DVec3::new(3.0, 256.0, 200.0)),
+            DVec3::new(-0.5, 256.0, 200.0)
+        );
+        assert_eq!(
+            point_outside_cube(size, DVec3::new(256.0, 256.0, 0.0)),
+            DVec3::new(256.0, 256.0, -0.5)
+        );
+    }
 
     #[test]
     fn validate_chunk_checks_dense_side() {

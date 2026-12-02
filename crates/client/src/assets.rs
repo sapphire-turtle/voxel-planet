@@ -2,13 +2,34 @@
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext};
 use bevy::prelude::*;
-use planet::{CodecError, Manifest, Region, decode_region};
+use planet::{ChunkData, ChunkKey, CodecError, Manifest, Region, decode_region};
+use std::collections::HashMap;
 
 #[derive(Asset, TypePath, Debug)]
 pub struct ManifestAsset(pub Manifest);
 
 #[derive(Asset, TypePath, Debug)]
-pub struct RegionAsset(pub Region);
+pub struct RegionAsset {
+    pub region: Region,
+    by_key: HashMap<ChunkKey, usize>,
+}
+
+impl RegionAsset {
+    /// Indexes the region's chunks so lookups are O(1).
+    pub fn new(region: Region) -> Self {
+        let by_key = region
+            .chunks
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _))| (*k, i))
+            .collect();
+        Self { region, by_key }
+    }
+
+    pub fn chunk(&self, key: &ChunkKey) -> Option<&ChunkData> {
+        self.by_key.get(key).map(|&i| &self.region.chunks[i].1)
+    }
+}
 
 #[derive(Debug)]
 pub enum PlanetAssetError {
@@ -38,7 +59,7 @@ impl From<std::io::Error> for PlanetAssetError {
 /// Decodes a `.vpr` region file.
 pub fn decode_region_asset(bytes: &[u8]) -> Result<RegionAsset, PlanetAssetError> {
     decode_region(bytes)
-        .map(RegionAsset)
+        .map(RegionAsset::new)
         .map_err(PlanetAssetError::Codec)
 }
 
@@ -142,7 +163,11 @@ mod tests {
             )],
         };
         let decoded = decode_region_asset(&encode_region(&region)).unwrap();
-        assert_eq!(decoded.0, region);
+        assert_eq!(decoded.region, region);
+        assert_eq!(
+            decoded.chunk(&region.chunks[0].0),
+            Some(&region.chunks[0].1)
+        );
 
         let manifest = Manifest {
             size: 64,
