@@ -1,5 +1,4 @@
 //! Majority downsampling of chunks to the next coarser level.
-#![allow(dead_code)]
 
 use planet::{Cell, ChunkData, ChunkKey, Material, PlanetConfig};
 

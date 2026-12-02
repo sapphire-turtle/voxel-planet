@@ -1,5 +1,4 @@
 //! Level-0 terrain generation for the cube planet.
-#![allow(dead_code)]
 
 use glam::IVec3;
 use noise::{Fbm, NoiseFn, Perlin};
@@ -10,7 +9,6 @@ const SURFACE_SCALE: f64 = 1.0 / 96.0;
 
 pub struct Generator {
     cfg: PlanetConfig,
-    seed: u64,
     surface: Fbm<Perlin>,
 }
 
@@ -23,7 +21,6 @@ impl Generator {
     pub fn new(cfg: PlanetConfig, seed: u64) -> Self {
         Self {
             cfg,
-            seed,
             surface: Fbm::<Perlin>::new(fold_seed(seed)),
         }
     }

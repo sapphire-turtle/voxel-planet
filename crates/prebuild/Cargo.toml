@@ -7,3 +7,9 @@ edition = "2024"
 planet = { path = "../planet" }
 glam = { workspace = true }
 noise = "0.9"
+rayon = "1"
+clap = { version = "4", features = ["derive"] }
+ron = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
