@@ -1,5 +1,6 @@
 //! Chunk streaming: request regions for wanted chunks, mesh them under a budget.
 use crate::assets::{ManifestAsset, RegionAsset};
+use crate::origin::{CameraWorldPos, FloatingOrigin};
 use crate::selection::PlanetSelection;
 use bevy::asset::RenderAssetUsages;
 use bevy::math::DVec3;
@@ -241,21 +242,19 @@ fn chunk_data(
     Ok(Some(data))
 }
 
-/// Re-selects the wanted chunks when the camera has moved more than
+/// Re-selects the wanted chunks (from the camera's f64 world position, not its
+/// origin-relative render transform) when the camera has moved more than
 /// `RESELECT_MOVE` blocks since the last selection, or every `RESELECT_INTERVAL`
 /// seconds. The wanted list is ordered nearest-first so near chunks mesh first.
 pub fn update_wanted(
     time: Res<Time>,
     selection: Res<PlanetSelection>,
-    cameras: Query<&Transform, With<Camera3d>>,
+    camera: Res<CameraWorldPos>,
     mut wanted: ResMut<WantedChunks>,
     mut last: Local<Option<(DVec3, f32)>>,
 ) {
-    let Ok(camera) = cameras.single() else {
-        return;
-    };
     let cfg = selection.cfg;
-    let pos = camera.translation.as_dvec3();
+    let pos = camera.0;
     let now = time.elapsed_secs();
     if let Some((last_pos, last_time)) = *last
         && pos.distance(last_pos) <= RESELECT_MOVE
@@ -341,6 +340,7 @@ pub fn mesh_ready_chunks(
     regions: Res<Assets<RegionAsset>>,
     server: Res<AssetServer>,
     material: Res<ChunkMaterial>,
+    origin: Res<FloatingOrigin>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let cfg = selection.cfg;
@@ -376,7 +376,7 @@ pub fn mesh_ready_chunks(
         let mut entity = commands.spawn((
             ChunkTag(key),
             ChunkOrigin(min),
-            Transform::from_translation(min.as_vec3()),
+            Transform::from_translation(origin.to_render(min)),
             Visibility::default(),
         ));
         if !mesh.indices.is_empty() {

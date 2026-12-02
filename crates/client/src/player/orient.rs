@@ -6,12 +6,6 @@ pub const UP_BLEND_SECS: f64 = 0.3;
 /// Maximum gap between two presses that counts as a double tap.
 pub const DOUBLE_TAP_SECS: f64 = 0.3;
 
-/// Rotates `heading` by the shortest-arc rotation that takes `old_up` to
-/// `new_up`, so a direction keeps pointing "the same way" over an edge.
-pub fn rebase_heading(heading: DVec3, old_up: DVec3, new_up: DVec3) -> DVec3 {
-    DQuat::from_rotation_arc(old_up.normalize(), new_up.normalize()) * heading
-}
-
 /// Turns `current` toward `target` at a constant angular rate of
 /// (π/2) / `UP_BLEND_SECS`, snapping once within one step.
 pub fn smooth_up(current: DVec3, target: DVec3, dt: f64) -> DVec3 {
@@ -61,18 +55,6 @@ mod tests {
 
     fn close(a: DVec3, b: DVec3) -> bool {
         (a - b).length() < 1e-9
-    }
-
-    #[test]
-    fn rebase_heading_over_edge() {
-        let h = rebase_heading(DVec3::X, DVec3::Y, DVec3::X);
-        assert!(close(h, DVec3::NEG_Y), "{h}");
-        // A heading along the edge is unchanged.
-        let h = rebase_heading(DVec3::Z, DVec3::Y, DVec3::X);
-        assert!(close(h, DVec3::Z), "{h}");
-        // Same up: identity.
-        let h = rebase_heading(DVec3::new(0.6, 0.0, 0.8), DVec3::Y, DVec3::Y);
-        assert!(close(h, DVec3::new(0.6, 0.0, 0.8)), "{h}");
     }
 
     #[test]
