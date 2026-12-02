@@ -1,5 +1,5 @@
 //! LOD chunk selection.
-use crate::{ChunkKey, PlanetConfig};
+use crate::{CHUNK, ChunkKey, PlanetConfig};
 use glam::DVec3;
 
 pub const DEFAULT_LOD_FACTOR: f64 = 1.5;
@@ -16,10 +16,20 @@ fn distance_to_aabb(p: DVec3, min: DVec3, max: DVec3) -> f64 {
     (p - p.clamp(min, max)).length()
 }
 
+/// Block extent a full `CHUNK`-cell chunk would have at `level`. Unlike the
+/// real AABB this is not clamped to the planet, so each level above the
+/// 32-cell one keeps doubling instead of all being `size` wide.
+fn nominal_extent(level: u8) -> f64 {
+    CHUNK as f64 * 2f64.powi(level as i32)
+}
+
 /// Selects the surface chunks to render around `camera`: starting from the top
-/// chunk, a chunk above level 0 is refined while the camera is closer than
-/// `lod_factor` times its extent. Chunks not touching the cube surface are
-/// skipped (they never produce faces). The result has no duplicates or overlaps.
+/// chunk, a chunk above level 0 is refined while the camera's distance to its
+/// (real) AABB is below `lod_factor` times its nominal extent
+/// (`CHUNK * 2^level`). Measuring by the nominal extent makes the coarse
+/// levels near the top give way to the 32-cell level from a distance, rather
+/// than collapsing to the single top cell. Chunks not touching the cube surface
+/// are skipped (they never produce faces). The result has no duplicates or overlaps.
 pub fn select_chunks(cfg: &PlanetConfig, camera: DVec3, lod_factor: f64) -> Vec<ChunkKey> {
     let mut out = Vec::new();
     let top = ChunkKey { level: cfg.levels() - 1, x: 0, y: 0, z: 0 };
@@ -32,7 +42,7 @@ fn visit(cfg: &PlanetConfig, camera: DVec3, lod_factor: f64, key: ChunkKey, out:
         return;
     }
     let (min, max) = key.block_aabb(cfg);
-    let extent = max.x - min.x;
+    let extent = nominal_extent(key.level);
     if key.level > 0 && distance_to_aabb(camera, min, max) < lod_factor * extent {
         // At the top levels `children` repeats keys; keep each once.
         let mut kids = key.children(cfg).to_vec();
@@ -87,7 +97,15 @@ mod tests {
         let cfg = PlanetConfig::new(512).unwrap();
         let sel = select_chunks(&cfg, DVec3::new(256.0, 256.0 + 3.0 * 512.0, 256.0), DEFAULT_LOD_FACTOR);
         assert!(!sel.is_empty() && sel.len() <= 64, "{}", sel.len());
-        assert!(sel.iter().all(|k| k.level >= cfg.levels() - 4));
+        assert!(sel.iter().all(|k| k.level >= cfg.levels() - 6));
+    }
+
+    #[test]
+    fn overview_shows_32_cell_level() {
+        let cfg = PlanetConfig::new(512).unwrap();
+        let sel = select_chunks(&cfg, DVec3::new(256.0, 256.0 + 2.5 * 512.0, 256.0), DEFAULT_LOD_FACTOR);
+        assert_eq!(sel, vec![ChunkKey { level: 4, x: 0, y: 0, z: 0 }]);
+        assert_eq!(cfg.chunk_cells(4), 32);
     }
 
     #[test]
