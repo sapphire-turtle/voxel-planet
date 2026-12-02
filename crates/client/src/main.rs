@@ -1,5 +1,7 @@
 //! Voxel planet client.
 mod assets;
+#[allow(dead_code)] // wired into the app in Task 11
+mod player;
 mod selection;
 mod streaming;
 
