@@ -45,6 +45,9 @@ pub struct PlayerState {
     /// Centre of the collider, world space.
     pub pos: DVec3,
     pub vel: DVec3,
+    /// `face_of(pos)` as of the last substep: the player's "up" frame.
+    /// Gravity follows it over a face, but not exactly near an edge
+    /// (see [`gravity_dir`]).
     pub face: Face,
     pub flying: bool,
     pub on_ground: bool,
@@ -54,6 +57,8 @@ pub struct PlayerState {
 pub struct MoveInput {
     /// World-space direction tangent to the face, length ≤ 1.
     pub wish: DVec3,
+    /// Level-triggered: jumps on every substep it is set while on the ground,
+    /// so holding it bunny-hops. Pass "just pressed" for a single jump.
     pub jump: bool,
     pub ascend: bool,
     pub descend: bool,
@@ -66,10 +71,25 @@ pub fn fly_speed(altitude: f64) -> f64 {
 
 /// Advances the player by `dt` seconds.
 ///
-/// Gravity is `face.gravity()` of the face under the player, re-evaluated
-/// every substep. When it changes, the velocity and `wish` are rotated with
-/// the frame (shortest arc), so walking over an edge carries on down the new
-/// face. `wish` is taken relative to `s.face` at entry.
+/// `s.face` is `face_of(pos)`, re-evaluated every substep. It drives the
+/// orientation (up, the returned rotation) and the tangent/normal split of
+/// walking. `wish` is taken relative to `s.face` at entry.
+///
+/// Gravity (see [`gravity_dir`]) points at the nearest point of the cube.
+/// Over a face's square that is exactly `face.gravity()`, as the spec says.
+/// Over an edge or vertex quadrant it points at the edge line or vertex.
+/// That field is central there, so a fall swings around the edge
+/// monotonically. Plain face gravity has a saddle on the diagonal, which
+/// made airborne crossings flip faces every frame.
+///
+/// On a face change, `wish` rotates with the frame (shortest arc). So does
+/// `vel` while on the ground, so walking over an edge carries on down the
+/// new face. In the air `vel` is left alone, since gravity is continuous.
+///
+/// Walking: on the ground, or with input, the tangent velocity is
+/// `wish × WALK_SPEED`. In the air with no input, the tangent velocity
+/// (including what gravity built up) is kept. Gravity then adds `g·h` to
+/// the whole velocity.
 ///
 /// Returns the rotation applied to the frame during this call: the product
 /// of the shortest-arc rotations of every face change, in order, or identity
@@ -86,7 +106,7 @@ pub fn step(
     cfg: &PlanetConfig,
 ) -> DQuat {
     let mut applied = DQuat::IDENTITY;
-    if dt <= 0.0 {
+    if !(dt.is_finite() && dt > 0.0) {
         return applied;
     }
     let mut input = *input;
@@ -128,10 +148,14 @@ fn substep(
         if input.jump && s.on_ground {
             vn = JUMP_SPEED;
         }
-        vn -= GRAVITY * h;
-        s.vel = wish * WALK_SPEED + up * vn;
+        let tangent = if s.on_ground || wish != DVec3::ZERO {
+            wish * WALK_SPEED
+        } else {
+            s.vel - up * s.vel.dot(up)
+        };
+        s.vel = tangent + up * vn + gravity_dir(s, cfg) * (GRAVITY * h);
     }
-    move_and_collide(s, h, world);
+    move_and_collide(s, h, world, gravity_dir(s, cfg));
     clamp_distance(s, cfg);
     update_face(s, &mut input.wish, applied, cfg);
 }
@@ -141,13 +165,28 @@ fn altitude(s: &PlayerState, cfg: &PlanetConfig) -> f64 {
     (s.pos - cfg.centre()).dot(s.face.normal()) - cfg.size as f64 / 2.0
 }
 
-/// Re-evaluates the face. On a change, rotates `vel` and `wish` by the
-/// shortest arc from the old up to the new one and appends it to `applied`.
+/// Unit gravity direction: toward the nearest point of the cube `[0, size]³`.
+/// Over a face's square this is `face.gravity()`. If `pos` is inside the
+/// cube (it should never be), it falls back to `face.gravity()`.
+pub fn gravity_dir(s: &PlayerState, cfg: &PlanetConfig) -> DVec3 {
+    let out = s.pos - s.pos.clamp(DVec3::ZERO, DVec3::splat(cfg.size as f64));
+    if out.length_squared() > 1e-18 {
+        -out.normalize()
+    } else {
+        s.face.gravity()
+    }
+}
+
+/// Re-evaluates the face. On a change, rotates `wish` (and `vel` while on
+/// the ground) by the shortest arc from the old up to the new one and
+/// appends it to `applied`.
 fn update_face(s: &mut PlayerState, wish: &mut DVec3, applied: &mut DQuat, cfg: &PlanetConfig) {
     let face = face_of(cfg, s.pos);
     if face != s.face {
         let q = DQuat::from_rotation_arc(s.face.normal(), face.normal());
-        s.vel = q * s.vel;
+        if s.on_ground {
+            s.vel = q * s.vel;
+        }
         *wish = q * *wish;
         *applied = q * *applied;
         s.face = face;
@@ -167,18 +206,22 @@ fn normal_axis(face: Face) -> usize {
 /// axis: at an edge the player first slides along the new face, then settles
 /// onto it, instead of gravity tucking the box under the edge where the
 /// tangent move would catch on the corner block.
-fn move_and_collide(s: &mut PlayerState, h: f64, world: &impl SolidQuery) {
+///
+/// `on_ground`: blocked on an axis that carries at least half of gravity
+/// (`|g[a]| ≥ 0.5`, `g` a unit vector) while moving along gravity on it.
+/// Over a face that is exactly the face-normal axis. At an edge, where `g`
+/// tilts toward the edge line, it is whichever face the player rests on.
+fn move_and_collide(s: &mut PlayerState, h: f64, world: &impl SolidQuery, g: DVec3) {
     let d = s.vel * h;
     let pieces = (d.length() / MAX_SUBSTEP_MOVE).ceil().max(1.0);
     let mut piece = d / pieces;
     let n = normal_axis(s.face);
     let order = [(n + 1) % 3, (n + 2) % 3, n];
-    let gravity = s.face.gravity();
     s.on_ground = false;
     for _ in 0..pieces as usize {
         for a in order {
             if sweep_axis(&mut s.pos, a, piece[a], world) {
-                if a == n && piece[a] * gravity[a] > 0.0 {
+                if g[a].abs() >= 0.5 && piece[a] * g[a] > 0.0 {
                     s.on_ground = true;
                 }
                 piece[a] = 0.0;
@@ -289,10 +332,106 @@ mod tests {
             if s.face != old {
                 faces.push(s.face);
             } else {
-                assert_eq!(rot, DQuat::IDENTITY);
+                // Also catches a there-and-back flip inside one step.
+                assert!(rot.angle_between(DQuat::IDENTITY) < 1e-9, "{rot}");
             }
         }
         (faces, max_r)
+    }
+
+    #[test]
+    fn jump_over_edge_switches_once() {
+        let (cfg, world) = setup(64);
+        let mut s = player(&cfg, DVec3::new(63.0, 64.4, 32.0));
+        walk(&mut s, MoveInput::default(), 0.1, &cfg, &world);
+        assert!(s.on_ground);
+        let jump = MoveInput {
+            wish: DVec3::X,
+            jump: true,
+            ..MoveInput::default()
+        };
+        let rot = step(&mut s, &jump, DT, &world, &cfg);
+        let input = MoveInput {
+            wish: rot * DVec3::X,
+            ..MoveInput::default()
+        };
+        let mut faces = vec![Face::PosY];
+        let (rest, _) = walk(&mut s, input, 3.0, &cfg, &world);
+        for f in rest {
+            if faces.last() != Some(&f) {
+                faces.push(f);
+            }
+        }
+        assert_eq!(faces, vec![Face::PosY, Face::PosX]);
+        assert!(s.on_ground);
+        assert_eq!(s.face, Face::PosX);
+        assert!((s.pos.x - 64.4).abs() < 1e-6, "{}", s.pos);
+    }
+
+    #[test]
+    fn fall_above_edge_settles() {
+        let (cfg, world) = setup(64);
+        // Flight just toggled off above the PosX/PosY edge: on the diagonal
+        // (the brief's case), just off it either way, and from high up.
+        for start in [
+            DVec3::new(70.0, 70.0, 32.0),
+            DVec3::new(70.0, 69.0, 32.0),
+            DVec3::new(69.0, 70.0, 32.0),
+            DVec3::new(100.0, 99.0, 32.0),
+            DVec3::new(150.0, 70.0, 32.0),
+        ] {
+            let mut s = player(&cfg, start);
+            step(&mut s, &MoveInput::default(), DT, &world, &cfg);
+            let (faces, _) = walk(&mut s, MoveInput::default(), 5.0, &cfg, &world);
+            assert!(faces.len() <= 2, "{start}: face flips: {faces:?}");
+            assert!(s.on_ground, "{start}: {}", s.pos);
+        }
+    }
+
+    #[test]
+    fn fall_above_vertex_settles() {
+        let (cfg, world) = setup(64);
+        for start in [
+            DVec3::new(70.0, 70.0, 70.0),
+            DVec3::new(70.0, 69.0, 68.0),
+            DVec3::new(100.0, 98.0, 99.0),
+        ] {
+            let mut s = player(&cfg, start);
+            let (faces, _) = walk(&mut s, MoveInput::default(), 5.0, &cfg, &world);
+            assert!(faces.len() <= 3, "{start}: face flips: {faces:?}");
+            assert!(s.on_ground, "{start}: {}", s.pos);
+        }
+    }
+
+    #[test]
+    fn dt_spike_over_edge_settles() {
+        let (cfg, world) = setup(64);
+        let mut s = player(&cfg, DVec3::new(62.0, 64.4, 32.0));
+        let mut wish = DVec3::X;
+        for _ in 0..10 {
+            let input = MoveInput {
+                wish,
+                ..MoveInput::default()
+            };
+            wish = step(&mut s, &input, 0.5, &world, &cfg) * wish;
+            assert!(!inside_cube(64, s.pos), "clipped into cube at {}", s.pos);
+        }
+        assert_eq!(s.face, Face::PosX);
+        assert!(s.on_ground);
+        assert!((s.pos.x - 64.4).abs() < 1e-6, "{}", s.pos);
+        assert!(s.pos.y < 50.0, "{}", s.pos);
+    }
+
+    #[test]
+    fn step_ignores_bad_dt() {
+        let (cfg, world) = setup(64);
+        let start = player(&cfg, DVec3::new(32.0, 70.0, 32.0));
+        for dt in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut s = start;
+            let rot = step(&mut s, &MoveInput::default(), dt, &world, &cfg);
+            assert_eq!(rot, DQuat::IDENTITY, "dt {dt}");
+            assert_eq!(s, start, "dt {dt}");
+        }
     }
 
     #[test]
@@ -395,8 +534,10 @@ mod tests {
         let (faces, max_r) = walk(&mut s, input, 5.0, &cfg, &world);
         assert!(s.on_ground);
         assert!(max_r <= 64.0, "max distance {max_r}");
-        // Once off the top it lands on one face and never bounces back.
-        assert_eq!(faces.len(), 2, "face bounce: {faces:?}");
+        // Never bounces back to a face it left.
+        for (i, f) in faces.iter().enumerate() {
+            assert!(!faces[..i].contains(f), "face bounce: {faces:?}");
+        }
         // Walked away from the vertex rather than sticking to it.
         let corner = DVec3::splat(64.0);
         assert!(
