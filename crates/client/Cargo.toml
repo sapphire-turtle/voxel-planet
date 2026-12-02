@@ -9,4 +9,13 @@ bevy = { workspace = true }
 ron = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Window", "Location", "UrlSearchParams"] }
+# WebGPU only: with `webgpu` on, Bevy picks the browser WebGPU backend even
+# though the default `webgl2` feature is also enabled.
+bevy = { workspace = true, features = ["webgpu"] }
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Element",
+    "Location",
+    "UrlSearchParams",
+    "Window",
+] }

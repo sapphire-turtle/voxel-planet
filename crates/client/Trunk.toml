@@ -1,0 +1,10 @@
+[build]
+target = "index.html"
+# The workspace-root dist/ (git-ignored).
+dist = "../../dist"
+# Relative URLs, so dist/ can be hosted under any sub-path of a site.
+public_url = "./"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080

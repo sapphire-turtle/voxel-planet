@@ -9,7 +9,7 @@ use crate::streaming::update_wanted;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::{DMat3, DQuat, DVec3};
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused};
 use orient::{DoubleTap, smooth_up};
 use physics::{CubeSolid, MoveInput, PlayerState, set_flying, step};
 use planet::face_of;
@@ -53,6 +53,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FloatingOrigin>()
             .init_resource::<CameraWorldPos>()
+            .init_resource::<Grab>()
             .add_systems(Startup, spawn_player)
             .add_systems(
                 Update,
@@ -139,20 +140,88 @@ fn spawn_player(
     ));
 }
 
-/// Left click grabs and hides the cursor; Escape releases it.
+/// The cursor grab as the game sees it. Mouse look runs only when `Locked`.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Grab {
+    #[default]
+    Free,
+    /// Asked for; the browser grants pointer lock asynchronously.
+    Requested,
+    Locked,
+}
+
+/// What `next_grab` reacts to in one frame.
+#[derive(Debug, Clone, Copy)]
+pub struct GrabInputs {
+    pub click: bool,
+    pub escape: bool,
+    /// The window lost focus this frame (an edge, so a click that also
+    /// focuses the canvas still counts).
+    pub focus_lost: bool,
+    /// Whether the platform reports the lock as held (always true natively).
+    pub lock_active: bool,
+}
+
+/// Left click requests the grab; it holds once the lock is active. Escape,
+/// focus loss, or the lock going away (the browser exits pointer lock on
+/// Escape by itself, often without the page seeing the key) release it.
+pub fn next_grab(g: Grab, i: GrabInputs) -> Grab {
+    if i.escape || i.focus_lost {
+        return Grab::Free;
+    }
+    match (g, i.lock_active) {
+        (Grab::Free, _) if i.click => Grab::Requested,
+        (Grab::Free, _) => Grab::Free,
+        (Grab::Requested, false) => Grab::Requested,
+        (Grab::Requested | Grab::Locked, true) => Grab::Locked,
+        (Grab::Locked, false) => Grab::Free,
+    }
+}
+
+/// Whether the platform holds the pointer lock. Natively Bevy applies the
+/// grab mode directly, so it is taken as held.
+fn lock_active() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.pointer_lock_element())
+            .is_some()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
+    }
+}
+
+/// Steps the `Grab` state and mirrors it into the window's cursor options.
 fn grab_cursor(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut focus: MessageReader<WindowFocused>,
+    mut grab: ResMut<Grab>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    if mouse.just_pressed(MouseButton::Left) {
+    let next = next_grab(
+        *grab,
+        GrabInputs {
+            click: mouse.just_pressed(MouseButton::Left),
+            escape: keys.just_pressed(KeyCode::Escape),
+            focus_lost: focus.read().any(|f| !f.focused),
+            lock_active: lock_active(),
+        },
+    );
+    if next == *grab {
+        return;
+    }
+    if next == Grab::Free {
+        cursor.grab_mode = CursorGrabMode::None;
+        cursor.visible = true;
+    } else if *grab == Grab::Free {
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;
     }
-    if keys.just_pressed(KeyCode::Escape) {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
-    }
+    *grab = next;
 }
 
 /// Reads input, steps the physics, keeps the heading on the face and blends
@@ -162,7 +231,7 @@ fn player_control(
     motion: Res<AccumulatedMouseMotion>,
     time: Res<Time>,
     selection: Res<PlanetSelection>,
-    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    grab: Res<Grab>,
     mut player: Single<&mut Player>,
     mut camera_pos: ResMut<CameraWorldPos>,
 ) {
@@ -171,7 +240,7 @@ fn player_control(
     let dt = (time.delta_secs_f64()).min(MAX_FRAME_DT);
     let normal = p.state.face.normal();
 
-    if cursor.grab_mode != CursorGrabMode::None {
+    if *grab == Grab::Locked {
         let d = motion.delta.as_dvec2() * MOUSE_SENSITIVITY;
         p.heading = DQuat::from_axis_angle(normal, -d.x) * p.heading;
         p.pitch = (p.pitch - d.y).clamp(MIN_PITCH, MAX_PITCH);
@@ -273,6 +342,60 @@ mod tests {
             assert!(off_axis + (radius / d).asin() < half, "size {size}");
             assert!(d + radius < s * 8.0);
         }
+    }
+
+    const NONE: GrabInputs = GrabInputs {
+        click: false,
+        escape: false,
+        focus_lost: false,
+        lock_active: false,
+    };
+
+    #[test]
+    fn grab_waits_for_the_lock_then_holds_it() {
+        let click = GrabInputs {
+            click: true,
+            ..NONE
+        };
+        let held = GrabInputs {
+            lock_active: true,
+            ..NONE
+        };
+        let g = next_grab(Grab::Free, click);
+        assert_eq!(g, Grab::Requested);
+        // The browser grants the lock asynchronously: no release meanwhile.
+        let g = next_grab(g, NONE);
+        assert_eq!(g, Grab::Requested);
+        let g = next_grab(g, held);
+        assert_eq!(g, Grab::Locked);
+        assert_eq!(next_grab(g, held), Grab::Locked);
+        assert_eq!(next_grab(Grab::Free, held), Grab::Free);
+    }
+
+    #[test]
+    fn grab_released_on_escape_focus_loss_or_lost_lock() {
+        let held = GrabInputs {
+            lock_active: true,
+            ..NONE
+        };
+        // The browser exits pointer lock on Escape without the page seeing the key.
+        assert_eq!(next_grab(Grab::Locked, NONE), Grab::Free);
+        let escape = GrabInputs {
+            escape: true,
+            ..held
+        };
+        assert_eq!(next_grab(Grab::Locked, escape), Grab::Free);
+        let blur = GrabInputs {
+            focus_lost: true,
+            ..held
+        };
+        assert_eq!(next_grab(Grab::Locked, blur), Grab::Free);
+        assert_eq!(next_grab(Grab::Requested, blur), Grab::Free);
+        let click_blur = GrabInputs {
+            click: true,
+            ..blur
+        };
+        assert_eq!(next_grab(Grab::Free, click_blur), Grab::Free);
     }
 
     #[test]

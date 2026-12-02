@@ -25,11 +25,25 @@ fn asset_root() -> String {
 
 fn main() {
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(AssetPlugin {
-        file_path: asset_root(),
-        meta_check: AssetMetaCheck::Never,
-        ..default()
-    }));
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin {
+                file_path: asset_root(),
+                meta_check: AssetMetaCheck::Never,
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Voxel Planet".into(),
+                    // On the web: fill the page and keep keys (Space, Tab)
+                    // from scrolling or moving focus.
+                    fit_canvas_to_parent: true,
+                    prevent_default_event_handling: true,
+                    ..default()
+                }),
+                ..default()
+            }),
+    );
     // After DefaultPlugins so an invalid size is logged.
     app.insert_resource(PlanetSelection::from_env())
         .add_plugins((

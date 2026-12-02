@@ -14,6 +14,23 @@ pub struct LodTint(pub bool);
 #[derive(Component)]
 struct DebugText;
 
+/// Overlay refresh period, seconds: about 4 Hz, so the text is not rebuilt
+/// and relaid out every frame.
+pub const OVERLAY_REFRESH_SECS: f32 = 0.25;
+
+/// Paces the overlay text updates.
+#[derive(Resource)]
+struct OverlayRefresh(Timer);
+
+impl Default for OverlayRefresh {
+    fn default() -> Self {
+        Self(Timer::from_seconds(
+            OVERLAY_REFRESH_SECS,
+            TimerMode::Repeating,
+        ))
+    }
+}
+
 /// The tint of a level: golden-angle hues, so adjacent levels differ a lot,
 /// at moderate lightness so land and sea stay recognisable.
 pub fn level_tint(level: u8) -> Color {
@@ -26,9 +43,26 @@ impl Plugin for DebugPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .init_resource::<LodTint>()
+            .init_resource::<OverlayRefresh>()
             .add_systems(Startup, spawn_overlay)
-            .add_systems(Update, (toggle_tint, update_overlay));
+            .add_systems(
+                Update,
+                (
+                    toggle_tint,
+                    (tick_overlay, update_overlay.run_if(overlay_due)).chain(),
+                ),
+            );
     }
+}
+
+/// Advances the overlay refresh timer.
+fn tick_overlay(time: Res<Time>, mut refresh: ResMut<OverlayRefresh>) {
+    refresh.0.tick(time.delta());
+}
+
+/// Run condition: the refresh period elapsed on this frame's tick.
+fn overlay_due(refresh: Res<OverlayRefresh>) -> bool {
+    refresh.0.just_finished()
 }
 
 fn spawn_overlay(mut commands: Commands) {
@@ -94,7 +128,7 @@ fn update_overlay(
         }
     }
     let counts: Vec<String> = per_level.iter().map(|n| n.to_string()).collect();
-    text.0 = format!(
+    let s = format!(
         "FPS {fps:.0}\nface {:?}\naltitude {:.1}\nflying {}\nchunks/level [{}]\nLOD tint {} (L)",
         player.state.face,
         altitude(&player.state, &cfg),
@@ -102,11 +136,41 @@ fn update_overlay(
         counts.join(" "),
         if tint.0 { "on" } else { "off" },
     );
+    // Only a real change triggers a relayout.
+    if text.0 != s {
+        text.0 = s;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_refreshes_about_four_times_a_second() {
+        #[derive(Resource, Default)]
+        struct Runs(u32);
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f64(1.0 / 60.0),
+            ))
+            .init_resource::<OverlayRefresh>()
+            .init_resource::<Runs>()
+            .add_systems(
+                Update,
+                (
+                    tick_overlay,
+                    (|mut r: ResMut<Runs>| r.0 += 1).run_if(overlay_due),
+                )
+                    .chain(),
+            );
+        // The first update only starts the clock (zero delta).
+        for _ in 0..121 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Runs>().0, 8);
+    }
 
     #[test]
     fn level_tints_distinct() {
