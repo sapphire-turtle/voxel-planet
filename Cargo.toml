@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.dependencies]
+bevy = "0.20.1"
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+lz4_flex = "0.14"
+glam = { version = "0.33.2", features = ["serde"] }
