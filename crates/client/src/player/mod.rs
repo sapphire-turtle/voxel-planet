@@ -141,14 +141,21 @@ fn spawn_player(
 }
 
 /// The cursor grab as the game sees it. Mouse look runs only when `Locked`.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 pub enum Grab {
     #[default]
     Free,
-    /// Asked for; the browser grants pointer lock asynchronously.
-    Requested,
+    /// Asked for `waited` seconds ago; the browser grants pointer lock
+    /// asynchronously, or may refuse it.
+    Requested {
+        waited: f64,
+    },
     Locked,
 }
+
+/// How long a requested lock may stay pending before the grab falls back to
+/// `Free` (cursor shown again), seconds.
+pub const GRAB_TIMEOUT_SECS: f64 = 1.0;
 
 /// What `next_grab` reacts to in one frame.
 #[derive(Debug, Clone, Copy)]
@@ -160,21 +167,32 @@ pub struct GrabInputs {
     pub focus_lost: bool,
     /// Whether the platform reports the lock as held (always true natively).
     pub lock_active: bool,
+    /// Frame time, seconds.
+    pub dt: f64,
 }
 
-/// Left click requests the grab; it holds once the lock is active. Escape,
-/// focus loss, or the lock going away (the browser exits pointer lock on
-/// Escape by itself, often without the page seeing the key) release it.
+/// Left click requests the grab (again, if still pending); it holds once the
+/// lock is active. A request not granted within `GRAB_TIMEOUT_SECS` gives
+/// up. Escape, focus loss, or the lock going away (the browser exits pointer
+/// lock on Escape by itself, often without the page seeing the key) release it.
 pub fn next_grab(g: Grab, i: GrabInputs) -> Grab {
     if i.escape || i.focus_lost {
         return Grab::Free;
     }
     match (g, i.lock_active) {
-        (Grab::Free, _) if i.click => Grab::Requested,
-        (Grab::Free, _) => Grab::Free,
-        (Grab::Requested, false) => Grab::Requested,
-        (Grab::Requested | Grab::Locked, true) => Grab::Locked,
+        (Grab::Locked, true) | (Grab::Requested { .. }, true) => Grab::Locked,
         (Grab::Locked, false) => Grab::Free,
+        (Grab::Free | Grab::Requested { .. }, _) if i.click => Grab::Requested { waited: 0.0 },
+        (Grab::Free, _) => Grab::Free,
+        (Grab::Requested { waited }, false) => {
+            let waited = waited + i.dt;
+            // Tolerance: frame times summed in f64 land a hair off the limit.
+            if waited >= GRAB_TIMEOUT_SECS - 1e-9 {
+                Grab::Free
+            } else {
+                Grab::Requested { waited }
+            }
+        }
     }
 }
 
@@ -198,28 +216,30 @@ fn lock_active() -> bool {
 fn grab_cursor(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
     mut focus: MessageReader<WindowFocused>,
     mut grab: ResMut<Grab>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
+    let click = mouse.just_pressed(MouseButton::Left);
     let next = next_grab(
         *grab,
         GrabInputs {
-            click: mouse.just_pressed(MouseButton::Left),
+            click,
             escape: keys.just_pressed(KeyCode::Escape),
             focus_lost: focus.read().any(|f| !f.focused),
             lock_active: lock_active(),
+            dt: time.delta_secs_f64(),
         },
     );
-    if next == *grab {
-        return;
-    }
-    if next == Grab::Free {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
-    } else if *grab == Grab::Free {
+    if click && next == (Grab::Requested { waited: 0.0 }) {
+        // Writing the options marks them changed, so Bevy asks for the
+        // lock again even if the mode is already `Locked`.
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;
+    } else if next == Grab::Free && *grab != Grab::Free {
+        cursor.grab_mode = CursorGrabMode::None;
+        cursor.visible = true;
     }
     *grab = next;
 }
@@ -349,6 +369,7 @@ mod tests {
         escape: false,
         focus_lost: false,
         lock_active: false,
+        dt: 0.1,
     };
 
     #[test]
@@ -362,14 +383,47 @@ mod tests {
             ..NONE
         };
         let g = next_grab(Grab::Free, click);
-        assert_eq!(g, Grab::Requested);
+        assert_eq!(g, Grab::Requested { waited: 0.0 });
         // The browser grants the lock asynchronously: no release meanwhile.
         let g = next_grab(g, NONE);
-        assert_eq!(g, Grab::Requested);
+        assert!(matches!(g, Grab::Requested { .. }), "{g:?}");
         let g = next_grab(g, held);
         assert_eq!(g, Grab::Locked);
         assert_eq!(next_grab(g, held), Grab::Locked);
         assert_eq!(next_grab(Grab::Free, held), Grab::Free);
+    }
+
+    /// A refused lock (e.g. Chrome's cooldown after an Escape exit) must not
+    /// leave the cursor hidden: it falls back to `Free` after the timeout.
+    #[test]
+    fn refused_grab_times_out_to_free() {
+        let mut g = next_grab(
+            Grab::Free,
+            GrabInputs {
+                click: true,
+                ..NONE
+            },
+        );
+        let mut frames = 0;
+        while g != Grab::Free {
+            g = next_grab(g, NONE);
+            frames += 1;
+            assert!(frames < 100, "stuck in {g:?}");
+        }
+        // 0.1 s frames: free once GRAB_TIMEOUT_SECS has passed, not before.
+        assert_eq!(frames, (GRAB_TIMEOUT_SECS / NONE.dt).round() as i32);
+    }
+
+    #[test]
+    fn click_while_requested_restarts_the_request() {
+        let g = next_grab(
+            Grab::Requested { waited: 0.9 },
+            GrabInputs {
+                click: true,
+                ..NONE
+            },
+        );
+        assert_eq!(g, Grab::Requested { waited: 0.0 });
     }
 
     #[test]
@@ -390,7 +444,7 @@ mod tests {
             ..held
         };
         assert_eq!(next_grab(Grab::Locked, blur), Grab::Free);
-        assert_eq!(next_grab(Grab::Requested, blur), Grab::Free);
+        assert_eq!(next_grab(Grab::Requested { waited: 0.0 }, blur), Grab::Free);
         let click_blur = GrabInputs {
             click: true,
             ..blur

@@ -8,3 +8,13 @@ serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 lz4_flex = "0.14"
 glam = { version = "0.33.2", features = ["serde"] }
+
+# Size-tuned profile for the web build (selected in crates/client/index.html).
+# The native `release` profile is unchanged.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+debug = false

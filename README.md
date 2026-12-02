@@ -35,7 +35,9 @@ cd crates/client && trunk serve --release
 Then open <http://127.0.0.1:8080/>, or <http://127.0.0.1:8080/?size=4096> for
 the 4096 planet. `trunk build --release` writes a static site to `dist/`,
 including the planet data from `assets/`; it uses relative URLs, so it can be
-hosted under any path.
+hosted under any path. The web build uses the size-tuned `wasm-release` cargo
+profile (LTO, one codegen unit, stripped), so a clean build takes a while
+(about 20 minutes on a laptop).
 
 A release build runs `wasm-opt`, which trunk downloads (binaryen, ~70 MB) on
 first use. trunk gives that download 30 s; on a slow connection install
