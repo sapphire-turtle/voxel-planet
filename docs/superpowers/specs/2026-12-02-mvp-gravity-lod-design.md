@@ -59,6 +59,7 @@ The essence is to test an alternative to Minecraft's approach of hiding distant 
 | Camera | Third person |
 | Flight | Free flight, as in creative mode |
 | LOD popping | Accepted |
+| Hidden blocks | Blocks not adjacent to a transparent block (e.g. air) are neither rendered nor loaded |
 
 ## 6. Decisions Made by the Designer (Claude)
 
