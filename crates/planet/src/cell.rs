@@ -37,7 +37,7 @@ impl Material {
 const EXPOSED: u8 = 0x80;
 
 /// Low 7 bits: material id. Bit 7: exposed (adjacent to air).
-#[derive(Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Cell(pub u8);
 
 impl Cell {

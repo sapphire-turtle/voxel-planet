@@ -6,3 +6,5 @@ edition = "2024"
 [dependencies]
 glam = { workspace = true }
 serde = { workspace = true }
+lz4_flex = { workspace = true }
+ron = { workspace = true }
