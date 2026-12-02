@@ -10,10 +10,18 @@ use planet::{
     Cell, ChunkData, ChunkKey, DEFAULT_LOD_FACTOR, MeshData, PlanetConfig, RegionEntry, RegionKey,
     manifest_path, mesh_chunk, region_path, select_chunks,
 };
+use bevy::platform::time::Instant;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-/// Upper bound on chunks meshed per frame.
-pub const MESH_BUDGET_PER_FRAME: usize = 8;
+/// Wall-clock time per frame spent meshing chunks (at least one chunk is
+/// always meshed so progress never stalls).
+pub const MESH_BUDGET: Duration = Duration::from_millis(4);
+
+/// True once `meshed` chunks have used up this frame's `MESH_BUDGET`.
+pub fn mesh_budget_spent(meshed: usize, elapsed: Duration) -> bool {
+    meshed > 0 && elapsed >= MESH_BUDGET
+}
 
 /// Camera movement (blocks) that triggers a re-selection.
 pub const RESELECT_MOVE: f64 = 1.0;
@@ -336,7 +344,7 @@ pub fn chunk_mesh(data: MeshData) -> Mesh {
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
-/// Meshes up to `MESH_BUDGET_PER_FRAME` requested chunks whose data is
+/// Meshes requested chunks, within `MESH_BUDGET` per frame, whose data is
 /// available and spawns them. Bad data logs an error and the chunk is never ready.
 #[allow(clippy::too_many_arguments)]
 pub fn mesh_ready_chunks(
@@ -352,9 +360,10 @@ pub fn mesh_ready_chunks(
 ) {
     let cfg = selection.cfg;
     let set = &mut *set;
-    let mut budget = MESH_BUDGET_PER_FRAME;
+    let started = Instant::now();
+    let mut meshed = 0usize;
     for &key in &wanted.0 {
-        if budget == 0 {
+        if mesh_budget_spent(meshed, started.elapsed()) {
             break;
         }
         let Some(slot) = set.chunks.get_mut(&key) else {
@@ -377,7 +386,7 @@ pub fn mesh_ready_chunks(
                 continue;
             }
         };
-        budget -= 1;
+        meshed += 1;
         let (min, _) = key.block_aabb(&cfg);
         let mesh = mesh_chunk(&cfg, key, &data);
         let mut entity = commands.spawn((
@@ -394,7 +403,7 @@ pub fn mesh_ready_chunks(
         }
         slot.state = ChunkState::Ready(entity.id());
     }
-    let meshed_now = budget < MESH_BUDGET_PER_FRAME;
+    let meshed_now = meshed > 0;
     let waiting = |k: &ChunkKey| {
         set.chunks
             .get(k)
@@ -473,6 +482,15 @@ mod tests {
 
     fn set(keys: &[ChunkKey]) -> HashSet<ChunkKey> {
         keys.iter().copied().collect()
+    }
+
+    #[test]
+    fn mesh_budget_meshes_at_least_one_then_stops_on_time() {
+        use std::time::Duration;
+        // The first chunk is always meshed, however long the frame already took.
+        assert!(!mesh_budget_spent(0, Duration::from_millis(100)));
+        assert!(!mesh_budget_spent(5, MESH_BUDGET - Duration::from_micros(1)));
+        assert!(mesh_budget_spent(1, MESH_BUDGET));
     }
 
     #[test]

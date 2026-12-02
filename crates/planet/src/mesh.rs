@@ -12,6 +12,10 @@ pub struct MeshData {
 
 /// Meshes one chunk with per-face culling.
 ///
+/// Only solid cells with the exposed bit are visited: a cell without it has no
+/// air neighbour, so it cannot contribute a face. The bit is sound at every
+/// level (no interior air; a coarse cell is exposed iff any child is).
+///
 /// A face inside the chunk is emitted when the neighbouring cell is air. A face
 /// on the chunk border is emitted only if the neighbouring cell lies outside
 /// the planet cube. This is an MVP simplification, exact for a flat cube (the
@@ -29,8 +33,9 @@ pub fn mesh_chunk(cfg: &PlanetConfig, key: ChunkKey, data: &ChunkData) -> MeshDa
     for z in 0..n {
         for y in 0..n {
             for x in 0..n {
-                let mat = data.get(n, x, y, z).material();
-                if !mat.is_solid() {
+                let cell = data.get(n, x, y, z);
+                let mat = cell.material();
+                if !mat.is_solid() || !cell.exposed() {
                     continue;
                 }
                 let c = [x as i64, y as i64, z as i64];
@@ -86,11 +91,16 @@ mod tests {
         ChunkData::Uniform(Cell::new(m, false))
     }
 
+    /// A uniform chunk of surface cells: every cell carries the exposed bit.
+    fn uniform_exposed(m: Material) -> ChunkData {
+        ChunkData::Uniform(Cell::new(m, true))
+    }
+
     #[test]
     fn mesh_top_surface_chunk() {
         let cfg = PlanetConfig::new(128).unwrap();
         let key = ChunkKey { level: 0, x: 1, y: 3, z: 1 };
-        let m = mesh_chunk(&cfg, key, &uniform(Material::Grass));
+        let m = mesh_chunk(&cfg, key, &uniform_exposed(Material::Grass));
         assert_eq!(m.positions.len(), 32 * 32 * 4);
         assert_eq!(m.indices.len(), 32 * 32 * 6);
         assert!(m.normals.iter().all(|n| *n == [0.0, 1.0, 0.0]));
@@ -114,10 +124,18 @@ mod tests {
         let cfg = PlanetConfig::new(256).unwrap();
         // Level 1 chunks span 64 blocks; (1,3,1) touches only +Y.
         let key = ChunkKey { level: 1, x: 1, y: 3, z: 1 };
-        let m = mesh_chunk(&cfg, key, &uniform(Material::Grass));
+        let m = mesh_chunk(&cfg, key, &uniform_exposed(Material::Grass));
         assert_eq!(m.positions.len(), 32 * 32 * 4);
         let (a, b) = (m.positions[0], m.positions[1]);
         let edge = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
         assert_eq!(edge, 2.0);
+    }
+
+    #[test]
+    fn mesh_skips_unexposed_cells() {
+        let cfg = PlanetConfig::new(128).unwrap();
+        // A surface chunk (touches +Y) whose solid cells all lack the exposed bit.
+        let key = ChunkKey { level: 0, x: 1, y: 3, z: 1 };
+        assert!(mesh_chunk(&cfg, key, &uniform(Material::Grass)).indices.is_empty());
     }
 }
