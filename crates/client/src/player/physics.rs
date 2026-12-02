@@ -19,6 +19,10 @@ pub const MAX_SUBSTEP_MOVE: f64 = 0.25;
 /// Air steering: how fast `wish` can raise the speed along itself toward
 /// `WALK_SPEED` while airborne, blocks/s².
 pub const AIR_ACCEL: f64 = 25.0;
+/// Air drag: while airborne, tangent speed above `WALK_SPEED` decays
+/// exponentially with this time constant, seconds. Without it, a fall from
+/// altitude above an edge converts gravity into a long fast skim.
+pub const AIR_DRAG_SECS: f64 = 0.75;
 /// Max distance from the planet centre, in planet sizes.
 pub const MAX_DISTANCE_SIZES: f64 = 3.0;
 
@@ -102,7 +106,8 @@ pub fn fly_speed(altitude: f64) -> f64 {
 /// Walking: on the ground the tangent velocity is `wish × WALK_SPEED`
 /// (a jump sets the normal speed to `JUMP_SPEED`). In the air the tangent
 /// momentum, including what gravity built up, is kept; `wish` only steers it
-/// (see [`AIR_ACCEL`]). Gravity then adds `GRAVITY·h` along [`gravity_dir`].
+/// (see [`AIR_ACCEL`]), and speed above `WALK_SPEED` decays (see
+/// [`AIR_DRAG_SECS`]). Gravity then adds `GRAVITY·h` along [`gravity_dir`].
 /// Flying sets the whole velocity from `wish`, `ascend` and `descend` at
 /// [`fly_speed`], with no gravity.
 ///
@@ -169,7 +174,12 @@ fn substep(
         if input.jump && s.on_ground {
             vn = JUMP_SPEED;
         }
-        s.vel = tangent + up * vn + gravity_dir(s, cfg) * (GRAVITY * h);
+        let g = gravity_dir(s, cfg);
+        s.vel = tangent + up * vn;
+        if !s.on_ground {
+            s.vel = air_drag(s.vel, g, h);
+        }
+        s.vel += g * (GRAVITY * h);
     }
     // Captured before the move: walking off an edge, the tangent sweep
     // carries the box past the edge, so the sweep itself reports airborne.
@@ -194,6 +204,25 @@ fn air_steer(tangent: DVec3, wish: DVec3, h: f64) -> DVec3 {
         return tangent;
     }
     tangent + dir * ((along + AIR_ACCEL * h).min(want) - along)
+}
+
+/// Air drag on `vel`'s tangent part, i.e. perpendicular to the unit gravity
+/// `g`: speed above `WALK_SPEED` decays by `exp(-h / AIR_DRAG_SECS)`, keeping
+/// the direction. The fall along `g` and slower motion are untouched.
+///
+/// Over a face, `g` is the face normal, so this is the face tangent. Over an
+/// edge quadrant `g` points at the edge line; measuring against the face
+/// normal there would damp half of the fall itself, alternately on each side
+/// of the diagonal, and hold the player on it.
+fn air_drag(vel: DVec3, g: DVec3, h: f64) -> DVec3 {
+    let fall = g * vel.dot(g);
+    let tangent = vel - fall;
+    let speed = tangent.length();
+    if speed <= WALK_SPEED {
+        return vel;
+    }
+    let excess = (speed - WALK_SPEED) * (-h / AIR_DRAG_SECS).exp();
+    fall + tangent * ((WALK_SPEED + excess) / speed)
 }
 
 /// Height above the plane of the current face.
@@ -492,6 +521,48 @@ mod tests {
                 assert!(faces.len() <= 2, "{start} wish {wish}: {faces:?}");
             }
         }
+    }
+
+    #[test]
+    fn high_fall_above_edge_lands_near_it() {
+        // Flight off at ~3 × size above the PosX/PosY edge quadrant (on PosX,
+        // inside the distance clamp), W held toward the top face.
+        let (cfg, world) = setup(512);
+        let start = cfg.centre() + DVec3::new(1080.0, 1040.0, 0.0);
+        assert!((start - cfg.centre()).length() < MAX_DISTANCE_SIZES * 512.0);
+        let mut s = player(&cfg, start);
+        assert_eq!(s.face, Face::PosX);
+        let mut input = MoveInput {
+            wish: DVec3::Y,
+            ..MoveInput::default()
+        };
+        let mut faces = vec![s.face];
+        let (mut touchdown, mut swing) = (0.0, 0.0);
+        for _ in 0..(60.0 / DT) as usize {
+            let before = s;
+            input.wish = step(&mut s, &input, DT, &world, &cfg) * input.wish;
+            assert!(!inside_cube(512, s.pos), "clipped into cube at {}", s.pos);
+            if faces.last() != Some(&s.face) {
+                faces.push(s.face);
+            }
+            if s.on_ground {
+                let up = s.face.normal();
+                touchdown = (before.vel - up * before.vel.dot(up)).length();
+                let g = gravity_dir(&before, &cfg);
+                swing = (before.vel - g * before.vel.dot(g)).length();
+                break;
+            }
+        }
+        assert!(s.on_ground, "still airborne at {}", s.pos);
+        assert!(faces.len() <= 2, "face flips: {faces:?}");
+        let edge = DVec3::new(512.0, 512.0, s.pos.z);
+        let from_edge = (s.pos - edge).length();
+        println!(
+            "landed on {:?} {from_edge:.1} blocks from the edge; touchdown tangent \
+             {touchdown:.1} b/s (face), {swing:.1} b/s (perpendicular to gravity)",
+            s.face
+        );
+        assert!(from_edge <= 128.0, "landed {from_edge} blocks from the edge at {}", s.pos);
     }
 
     #[test]
