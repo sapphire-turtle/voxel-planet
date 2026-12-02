@@ -1,8 +1,6 @@
 //! Player physics with face-relative gravity (pure, no Bevy systems).
-use bevy::math::{DVec3, IVec3};
+use bevy::math::{DQuat, DVec3, IVec3};
 use planet::{Face, PlanetConfig, face_of};
-
-use super::orient::rebase_heading;
 
 /// Downward acceleration toward the current face, blocks/s².
 pub const GRAVITY: f64 = 32.0;
@@ -69,22 +67,30 @@ pub fn fly_speed(altitude: f64) -> f64 {
 /// Advances the player by `dt` seconds.
 ///
 /// Gravity is `face.gravity()` of the face under the player, re-evaluated
-/// every substep. When it changes mid-step, the velocity and `wish` are
-/// rotated with the frame (shortest arc), so walking over an edge carries on
-/// down the new face. `wish` is taken relative to `s.face` at entry; the
-/// caller rebases its own heading the same way when `s.face` changes.
+/// every substep. When it changes, the velocity and `wish` are rotated with
+/// the frame (shortest arc), so walking over an edge carries on down the new
+/// face. `wish` is taken relative to `s.face` at entry.
+///
+/// Returns the rotation applied to the frame during this call: the product
+/// of the shortest-arc rotations of every face change, in order, or identity
+/// if the face did not change. The caller rotates its camera heading (and
+/// next `wish`) by it. Do not rebase old face → new face instead: at a vertex
+/// one call can cross two faces (e.g. +Y→+X→+Z), and the chained rotation
+/// differs from the direct one, which would steer the player back over the
+/// edge it just crossed.
 pub fn step(
     s: &mut PlayerState,
     input: &MoveInput,
     dt: f64,
     world: &impl SolidQuery,
     cfg: &PlanetConfig,
-) {
+) -> DQuat {
+    let mut applied = DQuat::IDENTITY;
     if dt <= 0.0 {
-        return;
+        return applied;
     }
     let mut input = *input;
-    update_face(s, &mut input.wish, cfg);
+    update_face(s, &mut input.wish, &mut applied, cfg);
     // Upper bound on the speed reached during this step.
     let fly = if s.flying {
         2.0 * fly_speed(altitude(s, cfg))
@@ -95,8 +101,9 @@ pub fn step(
     let n = (bound * dt / MAX_SUBSTEP_MOVE).ceil().max(1.0);
     let h = dt / n;
     for _ in 0..n as usize {
-        substep(s, &mut input, h, world, cfg);
+        substep(s, &mut input, &mut applied, h, world, cfg);
     }
+    applied
 }
 
 /// Collisions closer than this are touching, not overlapping, so a player
@@ -106,6 +113,7 @@ const SKIN: f64 = 1e-7;
 fn substep(
     s: &mut PlayerState,
     input: &mut MoveInput,
+    applied: &mut DQuat,
     h: f64,
     world: &impl SolidQuery,
     cfg: &PlanetConfig,
@@ -125,7 +133,7 @@ fn substep(
     }
     move_and_collide(s, h, world);
     clamp_distance(s, cfg);
-    update_face(s, &mut input.wish, cfg);
+    update_face(s, &mut input.wish, applied, cfg);
 }
 
 /// Height above the plane of the current face.
@@ -133,13 +141,15 @@ fn altitude(s: &PlayerState, cfg: &PlanetConfig) -> f64 {
     (s.pos - cfg.centre()).dot(s.face.normal()) - cfg.size as f64 / 2.0
 }
 
-/// Re-evaluates the face; on a change rotates `vel` and `wish` with it.
-fn update_face(s: &mut PlayerState, wish: &mut DVec3, cfg: &PlanetConfig) {
+/// Re-evaluates the face. On a change, rotates `vel` and `wish` by the
+/// shortest arc from the old up to the new one and appends it to `applied`.
+fn update_face(s: &mut PlayerState, wish: &mut DVec3, applied: &mut DQuat, cfg: &PlanetConfig) {
     let face = face_of(cfg, s.pos);
     if face != s.face {
-        let (old_up, new_up) = (s.face.normal(), face.normal());
-        s.vel = rebase_heading(s.vel, old_up, new_up);
-        *wish = rebase_heading(*wish, old_up, new_up);
+        let q = DQuat::from_rotation_arc(s.face.normal(), face.normal());
+        s.vel = q * s.vel;
+        *wish = q * *wish;
+        *applied = q * *applied;
         s.face = face;
     }
 }
@@ -252,8 +262,9 @@ mod tests {
         lo.cmplt(DVec3::splat(s)).all() && hi.cmpgt(DVec3::ZERO).all()
     }
 
-    /// Steps for `secs`, rebasing `wish` on every face change. Returns the
-    /// sequence of faces visited and the max distance from the centre.
+    /// Steps for `secs`, rotating `wish` by the rotation each step reports,
+    /// as Task 11's caller does. Returns the sequence of faces visited and
+    /// the max distance from the centre.
     fn walk(
         s: &mut PlayerState,
         mut input: MoveInput,
@@ -265,16 +276,20 @@ mod tests {
         let mut max_r: f64 = 0.0;
         for _ in 0..(secs / DT).round() as usize {
             let old = s.face;
-            step(s, &input, DT, world, cfg);
+            let rot = step(s, &input, DT, world, cfg);
             assert!(
                 !inside_cube(world.size, s.pos),
                 "clipped into cube at {}",
                 s.pos
             );
             max_r = max_r.max((s.pos - cfg.centre()).length());
+            // The reported rotation carries the old up onto the new one.
+            assert!((rot * old.normal() - s.face.normal()).length() < 1e-9);
+            input.wish = rot * input.wish;
             if s.face != old {
-                input.wish = rebase_heading(input.wish, old.normal(), s.face.normal());
                 faces.push(s.face);
+            } else {
+                assert_eq!(rot, DQuat::IDENTITY);
             }
         }
         (faces, max_r)
@@ -380,9 +395,8 @@ mod tests {
         let (faces, max_r) = walk(&mut s, input, 5.0, &cfg, &world);
         assert!(s.on_ground);
         assert!(max_r <= 64.0, "max distance {max_r}");
-        // Observed: [PosY, PosZ, PosX]. The 1-frame PosZ is vertex holonomy:
-        // in-step the frame turns Y→X→Z, but this caller rebases Y→Z.
-        assert!(faces.len() <= 3, "face flicker: {faces:?}");
+        // Once off the top it lands on one face and never bounces back.
+        assert_eq!(faces.len(), 2, "face bounce: {faces:?}");
         // Walked away from the vertex rather than sticking to it.
         let corner = DVec3::splat(64.0);
         assert!(
