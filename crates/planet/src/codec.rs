@@ -200,7 +200,12 @@ impl Manifest {
     }
 }
 
-/// Relative path of a region file; the manifest is `planet/{size}/manifest.ron`.
+/// Relative path of a planet's manifest.
+pub fn manifest_path(size: u32) -> String {
+    format!("planet/{size}/manifest.ron")
+}
+
+/// Relative path of a region file.
 pub fn region_path(size: u32, key: &RegionKey) -> String {
     format!(
         "planet/{size}/L{}/{}_{}_{}.vpr",
@@ -366,6 +371,7 @@ mod tests {
             region_path(512, &RegionKey { level: 2, x: 1, y: 2, z: 3 }),
             "planet/512/L2/1_2_3.vpr"
         );
+        assert_eq!(manifest_path(512), "planet/512/manifest.ron");
         let cfg = PlanetConfig::new(512).unwrap();
         let (a, b) = ck(1, 0, 0).block_aabb(&cfg);
         assert_eq!((a.x, b.x, b.y), (32.0, 64.0, 32.0));

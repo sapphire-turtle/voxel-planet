@@ -4,7 +4,7 @@ use crate::downsample::downsample;
 use crate::generate::Generator;
 use planet::{
     Cell, ChunkData, ChunkKey, Manifest, PlanetConfig, REGION, Region, RegionEntry, RegionKey,
-    decode_region, encode_region, region_path,
+    decode_region, encode_region, manifest_path, region_path,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -172,7 +172,7 @@ pub fn build(cfg: PlanetConfig, seed: u64, out_root: &Path) -> Result<BuildStats
         stats.push(ls);
     }
 
-    let manifest_path = out_root.join(format!("planet/{}/manifest.ron", cfg.size));
+    let manifest_path = out_root.join(manifest_path(cfg.size));
     std::fs::create_dir_all(manifest_path.parent().expect("manifest has a parent"))?;
     std::fs::write(&manifest_path, manifest.to_ron()?)?;
     let bytes = stats.iter().map(|s| s.bytes).sum();
@@ -199,7 +199,7 @@ mod tests {
         let cfg = PlanetConfig::new(64).unwrap();
         build(cfg, 5, dir.path()).unwrap();
 
-        let text = std::fs::read_to_string(dir.path().join("planet/64/manifest.ron")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(manifest_path(64))).unwrap();
         let manifest = Manifest::from_ron(&text).unwrap();
         assert_eq!(manifest.levels, 7);
         assert_eq!(manifest.size, 64);
