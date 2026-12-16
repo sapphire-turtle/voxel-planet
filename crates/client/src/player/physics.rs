@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn distance_clamp_stops_outward_motion_only() {
         let (cfg, world) = setup(64);
-        let limit = MAX_DISTANCE_SIZES * 64.0;
+        let limit = MAX_DISTANCE_SIZES * cfg.size as f64;
         let dir = DVec3::new(1.0, 0.0, 0.0);
         let mut s = PlayerState {
             pos: cfg.centre() + dir * (limit + 1.0),
@@ -820,28 +820,39 @@ mod tests {
         step(&mut s, &MoveInput::default(), 0.01, &world, &cfg);
         let r = (s.pos - cfg.centre()).length();
         assert!((r - limit).abs() < 1e-6, "{r} vs {limit}");
-        // The outward component is gone; the tangential one survives.
-        assert!(s.vel.dot(dir) <= 1e-9, "{}", s.vel);
-        assert!(s.vel.dot(DVec3::Z) > 0.0, "{}", s.vel);
+        // The outward component is gone, and not over-subtracted. Gravity has
+        // already added GRAVITY * dt inward, so the radial part is small and
+        // negative, never the +10 it started with.
+        let radial = s.vel.dot(dir);
+        assert!(radial.abs() < 0.1, "radial {radial}");
+        // The tangential part survives, minus one drag step.
+        let tangent = s.vel.dot(DVec3::Z);
+        assert!((tangent - 5.0).abs() < 0.1, "tangential {tangent}, ~5.0");
     }
 
-    /// A player exactly at the limit, moving inward, is left alone: the clamp
-    /// must not touch a velocity that is already pointing away from it.
+    /// The clamp reels the position in to the limit but leaves a velocity that
+    /// already points inward alone: the `.max(0.0)` guard on the outward
+    /// component. Without it a moving-inward player would be pushed back out.
     #[test]
     fn distance_clamp_leaves_inward_motion() {
         let (cfg, world) = setup(64);
-        let limit = MAX_DISTANCE_SIZES * 64.0;
+        let limit = MAX_DISTANCE_SIZES * cfg.size as f64;
         let dir = DVec3::new(1.0, 0.0, 0.0);
         let mut s = PlayerState {
-            pos: cfg.centre() + dir * limit,
+            // Beyond the limit, so the clamp fires, but moving inward.
+            pos: cfg.centre() + dir * (limit + 1.0),
             vel: dir * -3.0,
             face: Face::PosX,
             flying: false,
             on_ground: false,
         };
-        step(&mut s, &MoveInput::default(), 0.5, &world, &cfg);
-        assert!((s.pos - cfg.centre()).length() < limit, "{}", s.pos);
-        assert!(s.vel.dot(dir) < 0.0, "{}", s.vel);
+        step(&mut s, &MoveInput::default(), 0.01, &world, &cfg);
+        let r = (s.pos - cfg.centre()).length();
+        assert!((r - limit).abs() < 1e-6, "radius {r} vs {limit}");
+        // The inward speed is untouched, not reversed or zeroed: gravity added
+        // GRAVITY * dt along it, so it is a little faster inward, not slower.
+        let radial = s.vel.dot(dir);
+        assert!(radial < -3.0 && radial > -3.5, "radial {radial}");
     }
 
     /// `gravity_dir` over a face is the face normal, and over an edge quadrant
@@ -858,6 +869,14 @@ mod tests {
         let g = gravity_dir(&s, &cfg);
         let want = (DVec3::NEG_X + DVec3::NEG_Y).normalize();
         assert!((g - want).length() < 1e-12, "{g}");
+        // Off the diagonal the nearest point is still on the edge line, so the
+        // direction is not the symmetric bisector.
+        let s = player(&cfg, DVec3::new(80.0, 70.0, 32.0));
+        let g = gravity_dir(&s, &cfg);
+        // Nearest point is on the x = 512..? edge line, so the pull leans to
+        // the axis that is further from the surface, not the bisector.
+        assert!(g.dot(DVec3::NEG_X) > g.dot(DVec3::NEG_Y), "{g}");
+        assert!((g.length() - 1.0).abs() < 1e-12, "{g}");
         // Over the PosX/PosY/PosZ vertex: the corner diagonal.
         let s = player(&cfg, DVec3::new(70.0, 70.0, 70.0));
         let want = (DVec3::NEG_X + DVec3::NEG_Y + DVec3::NEG_Z).normalize();
@@ -868,8 +887,8 @@ mod tests {
         assert!((gravity_dir(&s, &cfg) - s.face.gravity()).length() < 1e-12);
     }
 
-    /// `altitude` is the height above the plane of the current face, so it is
-    /// zero for a collider resting on that face and grows with the flight.
+    /// `altitude` is the height of the collider's centre above the plane of
+    /// the current face, so a resting collider reads `HALF_EXTENT`, not zero.
     #[test]
     fn altitude_measures_from_the_face_plane() {
         let (cfg, _) = setup(64);
@@ -912,10 +931,7 @@ mod tests {
         let wish = DVec3::X;
         // From rest: one step of AIR_ACCEL, capped at WALK_SPEED.
         let out = air_steer(DVec3::ZERO, wish, 1.0 / AIR_ACCEL);
-        assert!(
-            (out - DVec3::X * AIR_ACCEL / AIR_ACCEL).length() < 1e-9,
-            "{out}"
-        );
+        assert!((out - DVec3::X).length() < 1e-9, "{out}");
         // Already at the cap: unchanged.
         let at = DVec3::X * WALK_SPEED;
         assert_eq!(air_steer(at, wish, 1.0), at);
@@ -925,5 +941,11 @@ mod tests {
         // A zero wish leaves the momentum alone.
         let v = DVec3::new(1.0, 0.0, -2.0);
         assert_eq!(air_steer(v, DVec3::ZERO, 1.0), v);
+        // A sub-unit wish caps at |wish| × WALK_SPEED, not at WALK_SPEED.
+        let out = air_steer(DVec3::ZERO, DVec3::X * 0.5, 1.0);
+        assert!(
+            (out - DVec3::X * (0.5 * WALK_SPEED)).length() < 1e-9,
+            "{out}"
+        );
     }
 }
