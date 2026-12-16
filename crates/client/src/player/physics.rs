@@ -869,12 +869,11 @@ mod tests {
         let g = gravity_dir(&s, &cfg);
         let want = (DVec3::NEG_X + DVec3::NEG_Y).normalize();
         assert!((g - want).length() < 1e-12, "{g}");
-        // Off the diagonal the nearest point is still on the edge line, so the
-        // direction is not the symmetric bisector.
+        // Off the diagonal the nearest cube point is (64, 64, 32), on the
+        // edge where the +X and +Y faces meet, so the pull leans toward the
+        // axis further from the surface rather than the symmetric bisector.
         let s = player(&cfg, DVec3::new(80.0, 70.0, 32.0));
         let g = gravity_dir(&s, &cfg);
-        // Nearest point is on the x = 512..? edge line, so the pull leans to
-        // the axis that is further from the surface, not the bisector.
         assert!(g.dot(DVec3::NEG_X) > g.dot(DVec3::NEG_Y), "{g}");
         assert!((g.length() - 1.0).abs() < 1e-12, "{g}");
         // Over the PosX/PosY/PosZ vertex: the corner diagonal.
