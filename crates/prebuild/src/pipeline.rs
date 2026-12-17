@@ -8,6 +8,7 @@ use planet::{
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -130,8 +131,8 @@ fn build_region(
         for ck in &keys {
             for child in ck.children(cfg) {
                 let rk = child.region();
-                if !loaded.contains_key(&rk) {
-                    loaded.insert(rk, load_region(cfg, out_root, rk, prev[&rk])?);
+                if let Entry::Vacant(e) = loaded.entry(rk) {
+                    e.insert(load_region(cfg, out_root, rk, prev[&rk])?);
                 }
             }
         }
