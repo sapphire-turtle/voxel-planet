@@ -1,0 +1,14 @@
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  ci:
+    uses: sapphire-turtle/.github/.github/workflows/rust-ci.yml@v1
+    with:
+      # The client pulls bevy, which needs ALSA, udev and the X11/Wayland
+      # client libraries even to build on Linux.
+      linux-packages: >-
+        pkg-config libasound2-dev libudev-dev libx11-dev libxkbcommon-dev
+        libwayland-dev
